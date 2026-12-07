@@ -73,6 +73,8 @@ export class McpHttpClient {
     private readonly bearer: string,
     private readonly harness = "zeromind-cli",
     private readonly conversation?: string,
+    /** The engine every call names (`X-ZM-Engine-Session`): the service runs the call there or refuses it naming the engine. */
+    private readonly engineSession?: string,
   ) {}
 
   private headers(): Record<string, string> {
@@ -84,6 +86,7 @@ export class McpHttpClient {
       "MCP-Protocol-Version": PROTOCOL_VERSION,
     };
     if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+    if (this.engineSession) headers["X-ZM-Engine-Session"] = this.engineSession;
     return headers;
   }
 
