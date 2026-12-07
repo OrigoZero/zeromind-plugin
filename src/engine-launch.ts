@@ -520,6 +520,10 @@ export async function openEngine(
   // Install before requesting the short-lived handoff.
   const binary = options.browser ? undefined : await launchableEngine(options.bin, log);
   if (binary) await checkHeadlessRenderer(binary, options);
+  if (binary && options.scenario !== undefined && !(await engineAcceptsArgument(binary, "--scenario")))
+    throw new Error(
+      `The engine at ${binary} runs no scenario (it takes no --scenario); zero engine install brings the newest engine.`,
+    );
   // A player takes no engine from the conversation: the engine it drives stays pinned.
   if (!options.play) toolData(await client.callTool("world.disconnect", {}));
   const launched = toolData(
