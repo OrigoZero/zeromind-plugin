@@ -1,7 +1,7 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, closeSync, openSync } from "node:fs";
-import { mkdir, open as openFile } from "node:fs/promises";
+import { mkdir, open as openFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -99,6 +99,18 @@ export type OpenOptions = {
   conversation?: string;
   width?: number;
   height?: number;
+  /** Open the world as a player runs it: the runtime profile, in play. */
+  play?: boolean;
+  /** A scenario the player runs once the world is up (`--scenario`), its report awaited. */
+  scenario?: string;
+  /** Seconds of game the scenario runs for. */
+  scenarioSeconds?: number;
+  /** Frames a second of game the scenario steps at. */
+  scenarioFrameRate?: number;
+  /** Host file the scenario's report is written to. */
+  report?: string;
+  /** Leave the engine running once the scenario's report has arrived. */
+  keep?: boolean;
 };
 
 export function nativeLaunchArgs(options: OpenOptions, launchUrl: string): string[] {
@@ -108,6 +120,17 @@ export function nativeLaunchArgs(options: OpenOptions, launchUrl: string): strin
     throw new Error("--width and --height require --headless");
   if (options.browser && (options.headless || options.softwareRendering))
     throw new Error("Headless and software rendering select a native engine");
+  if (options.scenario !== undefined && !options.play)
+    throw new Error("--scenario runs in play: open with --play");
+  if (
+    (options.scenarioSeconds !== undefined || options.scenarioFrameRate !== undefined) &&
+    options.scenario === undefined
+  )
+    throw new Error("--scenario-seconds and --scenario-frame-rate need --scenario");
+  if ((options.report !== undefined || options.keep) && options.scenario === undefined)
+    throw new Error("--report and --keep need --scenario");
+  if (options.play && options.browser)
+    throw new Error("A headless or scenario play runs in a native engine; open a browser player with zero open <world> --play --browser");
   const args = [launchUrl, ...(options.branch ? ["--branch", options.branch] : [])];
   if (options.headless) {
     const width = options.width ?? (options.softwareRendering ? 640 : 1280);
@@ -118,7 +141,59 @@ export function nativeLaunchArgs(options: OpenOptions, launchUrl: string): strin
     args.push("--headless", "--headless-width", String(width), "--headless-height", String(height));
   }
   if (options.softwareRendering) args.push("--software-rendering");
+  if (options.scenario !== undefined) {
+    args.push("--scenario", options.scenario);
+    if (options.scenarioSeconds !== undefined)
+      args.push("--scenario-seconds", String(options.scenarioSeconds));
+    if (options.scenarioFrameRate !== undefined)
+      args.push("--scenario-frame-rate", String(options.scenarioFrameRate));
+  }
   return args;
+}
+
+/** The launch URL a player opens with: the same launch, in the mode that boots the runtime profile in play. */
+export function playerLaunchUrl(launchUrl: string): string {
+  const url = new URL(launchUrl);
+  url.searchParams.set("mode", "ref");
+  return url.toString();
+}
+
+/** What a scenario report line starts with, before the secret and the report. */
+const SCENARIO_REPORT_PREFIX = "ZERO_SCENARIO_REPORT ";
+
+/** How a scenario a launched engine ran ended, as the engine reports it to the process that launched it. */
+export type ScenarioReport = {
+  world: string;
+  scenario: string;
+  outcome: "done" | "failed";
+  error?: string;
+  /** The replay's report: its summary, its rows and its frames by scenario position. */
+  report?: Record<string, unknown>;
+};
+
+/**
+ * The last scenario report for `world` among `lines`, read only from lines
+ * signed with `secret`; any other line, a forged one included, is skipped.
+ */
+export function lastScenarioReport(
+  lines: string[],
+  secret: string,
+  world: string,
+): ScenarioReport | undefined {
+  const signed = `${SCENARIO_REPORT_PREFIX}${secret} `;
+  let last: ScenarioReport | undefined;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.startsWith(signed)) continue;
+    try {
+      const report = JSON.parse(line.slice(signed.length)) as ScenarioReport;
+      if (report.world === world && (report.outcome === "done" || report.outcome === "failed"))
+        last = report;
+    } catch {
+      // A signed line that does not parse states no outcome.
+    }
+  }
+  return last;
 }
 
 const runExecutable = promisify(execFile);
@@ -376,10 +451,11 @@ export async function openEngine(
 ): Promise<HostedData> {
   nativeLaunchArgs(options, "");
   if (options.native && options.browser) throw new Error("Choose --native or --browser");
-  if (options.session && (options.newSession || options.bin || options.headless))
+  if (options.session && (options.newSession || options.bin || options.headless || options.play))
     throw new Error("Choose an existing --session or launch a new executable");
   if (options.browser && options.bin) throw new Error("--bin selects a native executable");
-  const createNew = options.newSession || Boolean(options.bin) || options.headless;
+  // A player is never an engine a conversation drives, so a play always launches its own.
+  const createNew = options.newSession || Boolean(options.bin) || options.headless || options.play;
   const worlds = toolData(await client.callTool("world.list", {})).worlds as ListedWorld[];
   const matches = worlds.filter(
     (world) => world.guid === options.world || world.name === options.world,
@@ -425,7 +501,7 @@ export async function openEngine(
     named ??
     candidates.find((s) => s.session_id === pinned) ??
     (!createNew && candidates.length === 1 ? candidates[0] : undefined);
-  if (existing && !createNew) {
+  if (existing && !createNew && !options.play) {
     const result = toolData(
       await client.callTool("session.connect", {
         session: existing.session_id,
@@ -444,7 +520,12 @@ export async function openEngine(
   // Install before requesting the short-lived handoff.
   const binary = options.browser ? undefined : await launchableEngine(options.bin, log);
   if (binary) await checkHeadlessRenderer(binary, options);
-  toolData(await client.callTool("world.disconnect", {}));
+  if (binary && options.scenario !== undefined && !(await engineAcceptsArgument(binary, "--scenario")))
+    throw new Error(
+      `The engine at ${binary} runs no scenario (it takes no --scenario); zero engine install brings the newest engine.`,
+    );
+  // A player takes no engine from the conversation: the engine it drives stays pinned.
+  if (!options.play) toolData(await client.callTool("world.disconnect", {}));
   const launched = toolData(
     await client.callTool("world.launch", {
       guid: world,
@@ -459,11 +540,12 @@ export async function openEngine(
   let loadReport: WorldLoadReport | undefined;
   const launcherSecret = randomBytes(24).toString("hex");
   if (binary) {
-    const launchUrl = launched.open?.native;
-    if (typeof launchUrl !== "string" || !new URL(launchUrl).searchParams.has("handoff"))
+    const handedOut = launched.open?.native;
+    if (typeof handedOut !== "string" || !new URL(handedOut).searchParams.has("handoff"))
       throw new Error(
         "The server did not return an authorized native launch; update the hosted service before launching with the CLI agent identity.",
       );
+    const launchUrl = options.play ? playerLaunchUrl(handedOut) : handedOut;
     const logs = join(cacheDir(), "logs");
     await mkdir(logs, { recursive: true });
     logfile = join(logs, `engine-${randomUUID()}.log`);
@@ -496,6 +578,7 @@ export async function openEngine(
           world,
           ...(options.branch ? { branch: options.branch } : {}),
           headless: Boolean(options.headless),
+          ...(options.play ? { profile: "runtime" } : {}),
           ...(options.conversation ? { conversation: options.conversation } : {}),
           ...(idleArgs.length ? { idleMinutes } : {}),
           launchedAt: new Date().toISOString(),
@@ -512,6 +595,11 @@ export async function openEngine(
       throw new Error("The server returned no browser launch address");
     await openWithPlatform(address);
     log("Browser engine opening.");
+  }
+  if (options.play) {
+    if (!child || !follower || !logfile)
+      throw new Error("A headless or scenario play runs in a native engine");
+    return await awaitPlayer(child, follower, logfile, launcherSecret, world, options, log);
   }
   const before = new Set(sessions.map((s) => s.session_id));
   const deadline = Date.now() + (options.timeoutMs ?? 180000);
@@ -588,5 +676,103 @@ export async function openEngine(
   } finally {
     process.removeListener("SIGINT", interruptLaunch);
     process.removeListener("SIGTERM", interruptLaunch);
+  }
+}
+
+/** How long a scenario may run once the world is up, in milliseconds, before the launch stops waiting. */
+const SCENARIO_WAIT_MS = 60 * 60 * 1000;
+
+/**
+ * Follow a launched player until its world is up and, with a scenario, until
+ * the scenario's report arrives: the report is written to `options.report`
+ * (or returned), and the engine is stopped unless `options.keep`.
+ */
+async function awaitPlayer(
+  child: ReturnType<typeof spawn>,
+  follower: LogFollower,
+  logfile: string,
+  secret: string,
+  world: string,
+  options: OpenOptions,
+  log: (line: string) => void,
+): Promise<HostedData> {
+  let ended: string | undefined;
+  child.once("exit", (code, signal) => {
+    ended = `exit ${code ?? signal}`;
+  });
+  let interrupted = false;
+  const interrupt = () => {
+    interrupted = true;
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  const stop = async () => {
+    await stopLaunchedEngine(child);
+    if (child.pid) await forgetEngine(child.pid);
+  };
+  try {
+    let loaded = false;
+    let deadline = Date.now() + (options.timeoutMs ?? 180000);
+    while (Date.now() < deadline) {
+      if (interrupted) throw new Error("Engine launch interrupted");
+      const lines = await follower.newLines();
+      const load = lastWorldLoadReport(lines, secret, world);
+      if (load?.outcome === "stopped") throw new Error(describeStoppedLoad(load, logfile));
+      if (load?.outcome === "loaded" && !loaded) {
+        loaded = true;
+        log("World loaded in the player.");
+        if (options.scenario === undefined) {
+          child.unref();
+          return {
+            world_guid: world,
+            profile: "runtime",
+            mode: "play",
+            pid: child.pid,
+            log: logfile,
+          };
+        }
+        deadline = Date.now() + SCENARIO_WAIT_MS;
+        log(`Running scenario ${options.scenario}.`);
+      }
+      const scenario = loaded ? lastScenarioReport(lines, secret, world) : undefined;
+      if (scenario) {
+        if (scenario.outcome === "failed")
+          throw new Error(`The scenario ${scenario.scenario} did not run: ${scenario.error ?? "no reason given"}. Log: ${logfile}`);
+        const result: HostedData = {
+          world_guid: world,
+          profile: "runtime",
+          mode: "play",
+          scenario: scenario.scenario,
+          log: logfile,
+          ...(options.keep ? { pid: child.pid } : {}),
+        };
+        if (options.report) {
+          await writeFile(options.report, JSON.stringify(scenario.report ?? {}, null, 2) + "\n");
+          result.report = resolve(options.report);
+        } else result.report = scenario.report;
+        if (options.keep) child.unref();
+        else await stop();
+        return result;
+      }
+      if (ended) throw new Error(`Native engine stopped during launch (${ended}). Log: ${logfile}`);
+      await new Promise((resolveWait) => setTimeout(resolveWait, 1000));
+    }
+    throw new Error(
+      loaded
+        ? `The scenario ${options.scenario} sent no report in time. Inspect ${logfile}.`
+        : `The world did not load in the player in time. Inspect ${logfile}.`,
+    );
+  } catch (error) {
+    try {
+      await stop();
+    } catch (cleanupError) {
+      throw new Error(
+        `${(error as Error).message}\nCould not stop the launched engine (${child.pid}): ${(cleanupError as Error).message}`,
+      );
+    }
+    throw error;
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", interrupt);
   }
 }

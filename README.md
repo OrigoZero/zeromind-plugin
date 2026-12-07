@@ -117,6 +117,27 @@ through their entrypoint, without requiring a FUSE mount or desktop installer.
 The Linux x64 distribution targets Ubuntu 24.04 or newer (glibc 2.39), including
 Debian 13. A cloud machine needs Node.js 20 or newer to run the CLI.
 
+The engine `open` or `connect` reaches is the context's engine from then on:
+every later command of the context names it, so it runs there whatever other
+engines start on the machine, and fails naming the engine, its world and how to
+pin again once that engine is gone. `disconnect` and `close` release it.
+
+### Measure a world as a player runs it
+
+```sh
+zero --context my-agent open "My World" --play --headless --width 1920 --height 1080   --scenario ride --scenario-seconds 20 --report ride.json
+```
+
+`--play --headless` starts the world in the runtime profile, in play, as a
+player runs it. `--scenario <name>` replays a scenario the world keeps (or,
+with `--scenario-seconds`, play entry and that much game) once the world is up:
+the game steps a fixed `1 / fps` a frame with every frame drawn, so every run
+describes the same frames, and the profiler records it. The report (frame
+times, each profiler row's mean cost and every frame's cost by scenario
+position) is printed, or written to `--report <file>`, and the player stops
+unless `--keep` is given. The player is no engine a context drives, so the
+context keeps its own.
+
 An omitted branch keeps the context's matching pinned branch, or uses the
 world's reported default branch. An explicit `--session` keeps that session's
 branch unless `--branch` also names one.
