@@ -287,10 +287,11 @@ export async function publishWorld(
   log: (line: string) => void,
 ): Promise<Record<string, unknown>> {
   const world = await connectedWorld(client);
-  const status = await runShell("zm add . && zm status --porcelain");
+  const status = await runShell("zm add . && zm status");
   if (status.exitCode !== 0)
     throw new Error(`zm add failed: ${(status.stderr || status.stdout).trim()}`);
-  if (status.stdout.trim()) {
+  // `zm status` ends a clean report with git's own line.
+  if (!/nothing to commit/.test(status.stdout)) {
     const commit = await runShell(`zm commit -m ${shellQuote(options.message)}`);
     if (commit.exitCode !== 0)
       throw new Error(`zm commit failed: ${(commit.stderr || commit.stdout).trim()}`);

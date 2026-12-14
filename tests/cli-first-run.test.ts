@@ -94,10 +94,14 @@ it("publishes: commits what changed, pushes, takes the world out of draft and na
   };
   const run = async (command: string) => {
     shell.push(command);
-    return { stdout: command.includes("status") ? "A main.luau\n" : "ok\n", stderr: "", exitCode: 0 };
+    return {
+      stdout: command.includes("status") ? "Changes to be committed:\n  new file: main.luau\n" : "ok\n",
+      stderr: "",
+      exitCode: 0,
+    };
   };
   const result = await publishWorld(client, { message: "it's done", keepDraft: false }, run, () => {});
-  expect(shell).toEqual(["zm add . && zm status --porcelain", "zm commit -m 'it'\\''s done'", "zm push"]);
+  expect(shell).toEqual(["zm add . && zm status", "zm commit -m 'it'\\''s done'", "zm push"]);
   expect(calls[1]).toBe('world.undraft {"world":"w-guid"}');
   expect(result).toMatchObject({ world: "w-guid", visibility: "public" });
   expect(String(result.url)).toMatch(/\/worlds\/w-guid$/);
@@ -106,10 +110,10 @@ it("publishes: commits what changed, pushes, takes the world out of draft and na
   calls.length = 0;
   const clean = async (command: string) => {
     shell.push(command);
-    return { stdout: "", stderr: "", exitCode: 0 };
+    return { stdout: "On branch main\n\nnothing to commit, working tree clean\n", stderr: "", exitCode: 0 };
   };
   await publishWorld(client, { message: "m", keepDraft: true }, clean, () => {});
-  expect(shell).toEqual(["zm add . && zm status --porcelain", "zm push"]);
+  expect(shell).toEqual(["zm add . && zm status", "zm push"]);
   expect(calls.map((c) => c.split(" ")[0])).toEqual(["session.list"]);
   const failing = async () => ({ stdout: "", stderr: "rejected: behind", exitCode: 1 });
   await expect(publishWorld(client, { message: "m", keepDraft: true }, failing, () => {})).rejects.toThrow(
