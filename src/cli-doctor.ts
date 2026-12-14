@@ -201,7 +201,11 @@ export async function machineServices(): Promise<DoctorServices> {
       const { loadCache, installSecret } = await import("./config.js");
       const { verifyAgent } = await import("./cli-agent.js");
       // The credential cliBearer would use, checked with the service.
-      const own = readState<{ install_secret?: string; session_token?: string }>("cli-agent.json");
+      const own = readState<{ install_secret?: string; session_token?: string; user_id?: string }>(
+        "cli-agent.json",
+      );
+      if (own && !own.user_id)
+        return { error: "a zero login was started and has not been approved" };
       const secret = own ? installSecret(own) : installSecret(loadCache());
       if (!secret) return { error: "not signed in" };
       try {
