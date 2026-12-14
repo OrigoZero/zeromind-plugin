@@ -14,14 +14,14 @@ describe("zeromind-client: issuer resolution", () => {
     delete process.env.ZEROMIND_ISSUER;
   });
 
-  it("falls back to the cache's issuer when the env is unset", () => {
+  it("falls back to the cache's issuer when the env is unset", async () => {
     delete process.env.ZEROMIND_ISSUER;
-    updateCache({ issuer: "https://zm.local/" });
+    await updateCache({ issuer: "https://zm.local/" });
     expect(issuer()).toBe("https://zm.local");
   });
 
-  it("prefers the env over the cache's issuer", () => {
-    updateCache({ issuer: "https://zm.local/" });
+  it("prefers the env over the cache's issuer", async () => {
+    await updateCache({ issuer: "https://zm.local/" });
     process.env.ZEROMIND_ISSUER = "https://override.example/";
     expect(issuer()).toBe("https://override.example");
   });
