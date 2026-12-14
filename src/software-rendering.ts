@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
+import { installUserCpuDriver } from "./cpu-driver.js";
 import {
   checkHeadlessRenderer,
   engineEnvironment,
@@ -85,6 +86,18 @@ const defaults = {
       })
     ).stdout,
   release: () => readFile("/etc/os-release", "utf8"),
+  /** Whether `sudo -n` runs a command without asking for a password. */
+  sudo: async () => {
+    try {
+      await exec("sudo", ["-n", "true"], { windowsHide: true, timeout: 10000 });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  userDriver: async (log: (line: string) => void) => {
+    await installUserCpuDriver({ log });
+  },
   run,
   log: (line: string) => {
     process.stderr.write(line + "\n");
@@ -116,6 +129,14 @@ export async function setupSoftwareRendering(
   if (services.platform !== "linux") throw firstError;
   let provisioned = false;
   const provision = async () => {
+    if (!services.root && !(await services.sudo())) {
+      // Nothing can be installed system-wide: unpack the distribution's CPU
+      // driver into the CLI's own directory instead.
+      services.log("No root access or noninteractive sudo: setting up a CPU Vulkan driver for this user.");
+      await services.userDriver(services.log);
+      provisioned = true;
+      return;
+    }
     const commands = softwareDriverCommands(await services.release(), services.root);
     for (const command of commands) await services.run(command, services.log);
     provisioned = true;
@@ -125,6 +146,10 @@ export async function setupSoftwareRendering(
     help = await services.capabilities(binary);
   } catch (error) {
     if (!missingRuntimeLibrary(error)) throw error;
+    if (!services.root && !(await services.sudo()))
+      throw new Error(
+        `The engine cannot start: this system lacks a library it needs, and installing one takes root access or noninteractive sudo. ${(error as Error).message.split("\n")[0]}`,
+      );
     await provision();
     help = await services.capabilities(binary);
   }
