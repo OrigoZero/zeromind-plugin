@@ -146,6 +146,10 @@ export async function setupSoftwareRendering(
     help = await services.capabilities(binary);
   } catch (error) {
     if (!missingRuntimeLibrary(error)) throw error;
+    if (!services.root && !(await services.sudo()))
+      throw new Error(
+        `The engine cannot start: this system lacks a library it needs, and installing one takes root access or noninteractive sudo. ${(error as Error).message.split("\n")[0]}`,
+      );
     await provision();
     help = await services.capabilities(binary);
   }

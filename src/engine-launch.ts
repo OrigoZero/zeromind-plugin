@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { existsSync, closeSync, openSync } from "node:fs";
 import { mkdir, open as openFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { McpHttpClient, type ToolOutcome } from "./mcp-client.js";
 import { installEngine, installedEngine } from "./engine-install.js";
@@ -134,8 +134,12 @@ export function engineEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE: undefined, APPDIR: undefined };
   const driver = installedCpuDriver();
   if (driver) {
-    const named = env.VK_ADD_DRIVER_FILES?.split(":").filter(Boolean) ?? [];
-    if (!named.includes(driver)) env.VK_ADD_DRIVER_FILES = [...named, driver].join(":");
+    // A list that replaces the system's drivers (`VK_DRIVER_FILES`, or the
+    // older `VK_ICD_FILENAMES`) is the one the loader reads; otherwise the
+    // driver joins the system's through `VK_ADD_DRIVER_FILES`.
+    const variable = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].find((name) => env[name]?.trim()) ?? "VK_ADD_DRIVER_FILES";
+    const named = env[variable]?.split(delimiter).filter(Boolean) ?? [];
+    if (!named.includes(driver)) env[variable] = [...named, driver].join(delimiter);
   }
   return env;
 }

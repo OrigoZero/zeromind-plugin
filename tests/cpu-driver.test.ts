@@ -3,8 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import {
   cpuDriverManifest,
+  distributionFamilies,
+  packageDigest,
   icdManifest,
   installUserCpuDriver,
   installedCpuDriver,
@@ -35,14 +38,24 @@ const DPKG_LISTING = [
   "libvulkan1\tvulkan-loader\t1.4.309.0-1\tamd64",
 ].join("\n");
 
-it("reads the installed Mesa version, the native architecture first", () => {
-  expect(mesaPackages(DPKG_LISTING, "i386")[0]).toEqual({
-    name: "libgl1-mesa-dri",
-    version: "25.0.7-2+deb13u1",
-    architecture: "i386",
-  });
-  expect(mesaPackages(DPKG_LISTING, "amd64")[0].architecture).toBe("amd64");
+it("reads the installed Mesa version of the native architecture alone", () => {
+  expect(mesaPackages(DPKG_LISTING, "i386")).toEqual([
+    { name: "libgl1-mesa-dri", version: "25.0.7-2+deb13u1", architecture: "i386" },
+  ]);
+  expect(mesaPackages(DPKG_LISTING, "amd64")).toEqual([
+    { name: "libegl-mesa0", version: "25.0.7-2+deb13u1", architecture: "amd64" },
+  ]);
   expect(mesaPackages("libc6\tglibc\t2.41\tamd64", "amd64")).toEqual([]);
+  const mixed = "libegl-mesa0\tmesa\t25.0.7-2+deb13u1\tamd64\nlibgl1-mesa-dri\tmesa\t25.0.7-2\tamd64\n";
+  expect(mesaPackages(mixed, "amd64")[0].name).toBe("libgl1-mesa-dri");
+});
+
+it("reads the distribution families, an Ubuntu derivative included", () => {
+  expect(distributionFamilies('ID=linuxmint\nID_LIKE="ubuntu debian"\n')).toEqual(["linuxmint", "ubuntu", "debian"]);
+  expect(poolUrls('ID=pop\nID_LIKE="ubuntu debian"\n', "25.0.7-0ubuntu1", "amd64")[0]).toBe(
+    "http://archive.ubuntu.com/ubuntu/pool/main/m/mesa/mesa-vulkan-drivers_25.0.7-0ubuntu1_amd64.deb",
+  );
+  expect(packageDigest(`Package: mesa-vulkan-drivers\nSHA256: ${"AB".repeat(32)}\n`)).toBe("ab".repeat(32));
 });
 
 it("names the distribution's pool for the package, without the version's epoch", () => {
@@ -65,13 +78,22 @@ it("reads the libraries ldd cannot find", () => {
 });
 
 /** A machine whose apt sources serve no package, so the pool is read. */
-function services(log: string[], lddOutput = "\tlibc.so.6 => /lib/libc.so.6\n") {
+function services(
+  log: string[],
+  lddOutput = "\tlibc.so.6 => /lib/libc.so.6\n",
+  release = "ID=debian\n",
+  aptCacheShow?: string,
+) {
   return {
     run: async (program: string, args: string[]) => {
       log.push(`${program} ${args[0]}`);
       if (program === "dpkg") return "amd64\n";
       if (program === "dpkg-query") return DPKG_LISTING;
       if (program === "apt-get") throw new Error("E: Can't select candidate version");
+      if (program === "apt-cache") {
+        if (aptCacheShow) return aptCacheShow;
+        throw new Error("E: No packages found");
+      }
       if (program === "dpkg-deb") {
         const lib = join(args[2], "usr", "lib", "x86_64-linux-gnu");
         await mkdir(lib, { recursive: true });
@@ -85,7 +107,7 @@ function services(log: string[], lddOutput = "\tlibc.so.6 => /lib/libc.so.6\n") 
       log.push(`download ${url}`);
       await writeFile(destination, "deb");
     },
-    release: async () => "ID=debian\n",
+    release: async () => release,
     log: () => {},
   };
 }
@@ -109,11 +131,49 @@ it("unpacks the matching driver and hands it to every launched engine", async ()
   expect(engineEnvironment().VK_ADD_DRIVER_FILES).toBe(manifest);
 });
 
+it("takes a pool package only when its checksum matches the signed package lists", async () => {
+  const log: string[] = [];
+  const wrong = `SHA256: ${"0".repeat(64)}\n`;
+  await expect(installUserCpuDriver(services(log, undefined, "ID=debian\n", wrong))).rejects.toThrow(
+    "is not the 0000",
+  );
+  expect(installedCpuDriver()).toBeUndefined();
+  const right = `SHA256: ${createHash("sha256").update("deb").digest("hex")}\n`;
+  expect(await installUserCpuDriver(services([], undefined, "ID=debian\n", right))).toBe(cpuDriverManifest());
+});
+
+it("fetches nothing over plain http that no signed package list vouches for", async () => {
+  const log: string[] = [];
+  await expect(installUserCpuDriver(services(log, undefined, "ID=ubuntu\n"))).rejects.toThrow(
+    "not served over https",
+  );
+  expect(log.some((line) => line.startsWith("download"))).toBe(false);
+});
+
+it("refuses a distribution it cannot fetch packages for, by name", async () => {
+  const log: string[] = [];
+  await expect(installUserCpuDriver(services(log, undefined, "ID=fedora\n"))).rejects.toThrow(
+    "supports Debian/Ubuntu",
+  );
+  expect(log).toEqual([]);
+});
+
+it("forgets a manifest whose library is gone, and joins a replacing driver list", async () => {
+  const manifest = await installUserCpuDriver(services([]));
+  process.env.VK_DRIVER_FILES = "/opt/gpu_icd.json";
+  expect(engineEnvironment().VK_DRIVER_FILES).toBe(`/opt/gpu_icd.json:${manifest}`);
+  expect(engineEnvironment().VK_ADD_DRIVER_FILES).toBeUndefined();
+  delete process.env.VK_DRIVER_FILES;
+  rmSync(JSON.parse(readFileSync(manifest, "utf8")).ICD.library_path);
+  expect(installedCpuDriver()).toBeUndefined();
+  expect(engineEnvironment().VK_ADD_DRIVER_FILES).toBeUndefined();
+});
+
 it("names the libraries the system lacks and writes no manifest", async () => {
   const log: string[] = [];
   await expect(
     installUserCpuDriver(services(log, "\tlibLLVM.so.19.1 => not found\n")),
-  ).rejects.toThrow("lacks libraries it links: libLLVM.so.19.1");
+  ).rejects.toThrow("links libraries this system lacks: libLLVM.so.19.1");
   expect(installedCpuDriver()).toBeUndefined();
 });
 

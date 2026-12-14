@@ -196,3 +196,32 @@ it("unpacks a CPU driver for this user when neither root nor noninteractive sudo
   expect(await setupSoftwareRendering("native", services)).toEqual(renderer);
   expect(operations).toEqual(["probe", "sudo?", "user driver", "probe"]);
 });
+
+it("names a missing runtime library it cannot install without root or sudo", async () => {
+  const failure = new Error(
+    "native: error while loading shared libraries: libasound.so.2: cannot open shared object file: No such file or directory",
+  );
+  let changed = 0;
+  await expect(
+    setupSoftwareRendering("native", {
+      platform: "linux",
+      root: false,
+      sudo: async () => false,
+      userDriver: async () => {
+        changed++;
+      },
+      probe: async () => {
+        throw failure;
+      },
+      capabilities: async () => {
+        throw failure;
+      },
+      release: async () => "ID=debian",
+      run: async () => {
+        changed++;
+      },
+      log: () => {},
+    }),
+  ).rejects.toThrow(/takes root access or noninteractive sudo.*libasound\.so\.2/);
+  expect(changed).toBe(0);
+});

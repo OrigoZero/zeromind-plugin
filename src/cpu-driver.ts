@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fetch } from "undici";
@@ -26,10 +27,22 @@ export const cpuDriverRoot = () => join(cacheDir(), "cpu-driver");
 /** The ICD manifest of the user-space driver. */
 export const cpuDriverManifest = () => join(cpuDriverRoot(), "lvp_icd.json");
 
-/** The user-space driver's manifest, when one is installed. */
+/** The user-space driver's manifest, when one is installed and the library it names is there. */
 export function installedCpuDriver(): string | undefined {
   const manifest = cpuDriverManifest();
-  return existsSync(manifest) ? manifest : undefined;
+  try {
+    const library = JSON.parse(readFileSync(manifest, "utf8"))?.ICD?.library_path;
+    return typeof library === "string" && existsSync(library) ? manifest : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The distribution families `/etc/os-release`'s `ID` and `ID_LIKE` name. */
+export function distributionFamilies(release: string): string[] {
+  const value = (key: string) =>
+    release.match(new RegExp(`^${key}=(?:"([^"]*)"|'([^']*)'|([^\\s]*))`, "m"))?.slice(1).find((v) => v !== undefined);
+  return [value("ID"), ...(value("ID_LIKE") ?? "").split(/\s+/)].filter((v): v is string => Boolean(v));
 }
 
 /** An installed package the Mesa source package built. */
@@ -40,14 +53,19 @@ export type MesaPackage = { name: string; version: string; architecture: string 
  * lists, the native architecture first.
  */
 export function mesaPackages(listing: string, nativeArchitecture: string): MesaPackage[] {
-  const found = listing
+  // The driver an engine loads is the native architecture's; of its Mesa
+  // packages, the ones whose libraries the driver shares come first.
+  const preferred = ["libgl1-mesa-dri", "mesa-libgallium", "libegl-mesa0"];
+  const rank = (name: string) => {
+    const at = preferred.indexOf(name);
+    return at < 0 ? preferred.length : at;
+  };
+  return listing
     .split(/\r?\n/)
     .map((line) => line.split("\t"))
-    .filter((fields) => fields.length === 4 && fields[1] === "mesa" && fields[2])
-    .map(([name, , version, architecture]) => ({ name, version, architecture }));
-  return found.sort(
-    (a, b) => Number(b.architecture === nativeArchitecture) - Number(a.architecture === nativeArchitecture),
-  );
+    .filter((fields) => fields.length === 4 && fields[1] === "mesa" && fields[2] && fields[3] === nativeArchitecture)
+    .map(([name, , version, architecture]) => ({ name, version, architecture }))
+    .sort((a, b) => rank(a.name) - rank(b.name));
 }
 
 /**
@@ -57,18 +75,23 @@ export function mesaPackages(listing: string, nativeArchitecture: string): MesaP
  */
 export function poolUrls(release: string, version: string, architecture: string): string[] {
   const file = `mesa-vulkan-drivers_${version.replace(/^\d+:/, "")}_${architecture}.deb`;
-  const id = release.match(/^ID=["']?([A-Za-z0-9._-]+)/m)?.[1];
-  if (id === "ubuntu") {
-    const ports = architecture === "amd64" || architecture === "i386" ? [] : ["http://ports.ubuntu.com/ubuntu-ports"];
-    const mirrors = ports.length
-      ? ports
-      : ["http://archive.ubuntu.com/ubuntu", "http://security.ubuntu.com/ubuntu"];
+  const families = distributionFamilies(release);
+  if (families.includes("ubuntu")) {
+    const mirrors =
+      architecture === "amd64" || architecture === "i386"
+        ? ["http://archive.ubuntu.com/ubuntu", "http://security.ubuntu.com/ubuntu"]
+        : ["http://ports.ubuntu.com/ubuntu-ports"];
     return mirrors.map((mirror) => `${mirror}/pool/main/m/mesa/${file}`);
   }
   return [
     `https://deb.debian.org/debian/pool/main/m/mesa/${file}`,
     `https://deb.debian.org/debian-security/pool/updates/main/m/mesa/${file}`,
   ];
+}
+
+/** The `SHA256:` field of `apt-cache show` output, lowercase. */
+export function packageDigest(aptCacheShow: string): string | undefined {
+  return aptCacheShow.match(/^SHA256:\s*([0-9a-fA-F]{64})\s*$/m)?.[1].toLowerCase();
 }
 
 /** The ICD manifest naming the driver library at `library`. */
@@ -110,6 +133,11 @@ const defaults = {
  */
 export async function installUserCpuDriver(overrides: Partial<typeof defaults> = {}): Promise<string> {
   const services = { ...defaults, ...overrides };
+  const families = distributionFamilies(await services.release());
+  if (!families.some((id) => id === "debian" || id === "ubuntu"))
+    throw new Error(
+      "Automatic CPU-driver setup supports Debian/Ubuntu. Install your distribution's Vulkan loader and Mesa lavapipe, then run zero engine doctor --software-rendering.",
+    );
   const architecture = (await services.run("dpkg", ["--print-architecture"])).trim();
   const listing = await services.run("dpkg-query", [
     "-W",
@@ -124,24 +152,31 @@ export async function installUserCpuDriver(overrides: Partial<typeof defaults> =
   const root = services.root();
   const unpacked = join(root, mesa.version.replace(/[^A-Za-z0-9.+~-]/g, "_"));
   await mkdir(root, { recursive: true });
-  const work = await mkdtemp(join(root, "download-"));
+  // Everything is fetched, unpacked and checked in a directory of its own,
+  // and takes the driver's place only once it is whole, so an interrupted or
+  // refused install leaves the driver an engine is using as it was.
+  const work = await mkdtemp(join(root, "install-"));
   try {
     services.log(`Fetching Mesa's CPU Vulkan driver (mesa-vulkan-drivers ${mesa.version}) for this user`);
     const deb = await fetchPackage(services, mesa, work);
+    const staged = join(work, "unpacked");
+    await services.run("dpkg-deb", ["-x", deb, staged]);
+    const missing = missingLibraries(await services.run("ldd", [await findLibrary(staged)]));
+    if (missing.length)
+      throw new Error(
+        `Mesa's CPU Vulkan driver (mesa-vulkan-drivers ${mesa.version}) links libraries this system lacks: ${missing.join(", ")}. Install them with your package manager (as root), then run zero engine doctor --software-rendering.`,
+      );
     await rm(unpacked, { recursive: true, force: true });
-    await services.run("dpkg-deb", ["-x", deb, unpacked]);
+    await rename(staged, unpacked);
+    const library = await findLibrary(unpacked);
+    const manifest = join(work, "lvp_icd.json");
+    await writeFile(manifest, icdManifest(library));
+    await rename(manifest, cpuDriverManifest());
+    services.log(`CPU Vulkan driver ready: ${library}`);
+    return cpuDriverManifest();
   } finally {
     await rm(work, { recursive: true, force: true });
   }
-  const library = await findLibrary(unpacked);
-  const missing = missingLibraries(await services.run("ldd", [library]));
-  if (missing.length)
-    throw new Error(
-      `Mesa's CPU Vulkan driver is unpacked at ${library}, but this system lacks libraries it links: ${missing.join(", ")}. Install them with your package manager (as root), then run zero engine doctor --software-rendering.`,
-    );
-  await writeFile(cpuDriverManifest(), icdManifest(library));
-  services.log(`CPU Vulkan driver ready: ${library}`);
-  return cpuDriverManifest();
 }
 
 /** The package file, from the machine's own apt sources or else the distribution's pool. */
@@ -159,17 +194,41 @@ async function fetchPackage(
   } catch (error) {
     failures.push(`apt-get download: ${(error as Error).message.split("\n")[0]}`);
   }
+  // The pool. A package is loaded into every engine, so it is taken only
+  // when it is authenticated: its SHA256 matches the one the machine's
+  // signed package lists state, or, where the lists hold none, it came over
+  // https.
+  let digest: string | undefined;
+  try {
+    digest = packageDigest(
+      await services.run("apt-cache", ["show", "--no-all-versions", `mesa-vulkan-drivers:${mesa.architecture}=${mesa.version}`]),
+    );
+  } catch {
+    digest = undefined;
+  }
   const destination = join(work, "mesa-vulkan-drivers.deb");
   for (const url of poolUrls(await services.release(), mesa.version, mesa.architecture)) {
+    if (!digest && !url.startsWith("https://")) {
+      failures.push(`${url}: not fetched, since no signed package list states its checksum and it is not served over https`);
+      continue;
+    }
     try {
       await services.download(url, destination);
-      return destination;
     } catch (error) {
       failures.push((error as Error).message);
+      continue;
     }
+    if (digest) {
+      const got = createHash("sha256").update(await readFile(destination)).digest("hex");
+      if (got !== digest) {
+        failures.push(`${url}: its SHA256 ${got} is not the ${digest} the package lists state`);
+        continue;
+      }
+    }
+    return destination;
   }
   throw new Error(
-    `Could not download mesa-vulkan-drivers ${mesa.version} (${mesa.architecture}): ${failures.join("; ")}`,
+    `Could not download mesa-vulkan-drivers ${mesa.version} (${mesa.architecture}), the version of the Mesa installed here: ${failures.join("; ")}. A Mesa the archive no longer carries is updated with the package manager (as root).`,
   );
 }
 
