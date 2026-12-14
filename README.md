@@ -353,7 +353,7 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 0.9.0 is published as `@origozero/zero` and `@origozero/zeromind`. It takes a
 machine from install to a running engine on a new world in three commands
-(`zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
+(`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
 `zero guide` and `zero doctor` after it, a default context, engines in the data
 directory pruned to two versions, and `session.json` changed under the engine's
 lock. It provides agent-owned login, managed native installation and launch (kept
