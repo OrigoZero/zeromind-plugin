@@ -3,6 +3,48 @@ on:
   push:
     tags: ["v*"]
 jobs:
+  # The CLI as a file anyone can install with npm and no registry account:
+  # attached to this tag's GitHub Release as zero-cli-<version>.tgz, and as
+  # zero-cli.tgz, which the newest release's fixed address
+  # (releases/latest/download/zero-cli.tgz) serves. It runs beside the registry
+  # publish and does not wait on it.
+  github-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Pack the CLI
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not package.json's v$version"; exit 1; }
+          npm pack --ignore-scripts
+          mv "origozero-zeromind-$version.tgz" "zero-cli-$version.tgz"
+          cp "zero-cli-$version.tgz" zero-cli.tgz
+      - name: Attach it to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/zero-cli-$version.tgz"
+          # Only a plain X.Y.Z tag becomes the release releases/latest serves.
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then latest=--latest; else latest=--latest=false; fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz --clobber
+            gh release edit "$GITHUB_REF_NAME" "$latest"
+          else
+            gh release create "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz "$latest" \
+              --title "zero CLI $version" \
+              --notes "Install with Node 20 or newer: \`npm install -g $url\` (or the newest release: \`npm install -g https://github.com/$GITHUB_REPOSITORY/releases/latest/download/zero-cli.tgz\`)."
+          fi
+
   publish:
     runs-on: ubuntu-latest
     permissions:

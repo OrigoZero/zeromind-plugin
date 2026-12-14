@@ -17,6 +17,8 @@ export const FIRST_RUN_COMMANDS = ["new", "run", "capture", "publish", "guide"] 
 export type FirstRunCommand = (typeof FIRST_RUN_COMMANDS)[number];
 
 export const FIRST_RUN_HELP = `zero new "<name>"                         create a world, install the engine if needed, and open it headless
+  --offline                              start an engine on this computer with no sign-in (the default when
+                                         not signed in): run, capture and guide reach it; nothing is published
   --software-rendering                   render on the CPU (chosen, and set up on Linux, when no GPU renderer works)
   --window                               open a window instead of a headless engine
   --width <pixels> --height <pixels>     headless framebuffer size
@@ -76,6 +78,7 @@ export function rendererUnavailable(error: unknown): boolean {
 
 export type NewOptions = {
   name: string;
+  offline?: boolean;
   softwareRendering?: boolean;
   window?: boolean;
   width?: number;
@@ -88,6 +91,7 @@ export function parseNew(args: string[]): NewOptions {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--software-rendering") options.softwareRendering = true;
+    else if (a === "--offline") options.offline = true;
     else if (a === "--window") options.window = true;
     else if (a === "--width" || a === "--height" || a === "--idle-minutes") {
       const n = Number(required(args, ++i, a));
@@ -108,6 +112,8 @@ export function parseNew(args: string[]): NewOptions {
     throw new Error(
       "--software-rendering, --width and --height apply to a headless engine; drop --window",
     );
+  if (options.window && options.offline)
+    throw new Error("An offline engine runs headless; drop --window");
   return options as NewOptions;
 }
 
@@ -182,6 +188,75 @@ export async function newWorld(
     },
   };
 }
+
+/** Install (when needed) and start an engine on this computer that needs no sign-in. */
+export async function newLocalEngine(
+  options: NewOptions,
+  log: (line: string) => void,
+): Promise<Record<string, unknown>> {
+  const { launchableEngine, checkHeadlessRenderer, engineEnvironment, engineAcceptsArgument } =
+    await import("./engine-launch.js");
+  const { startLocalEngine, assertNoLocalEngine } = await import("./local-engine.js");
+  assertNoLocalEngine();
+  const binary = await launchableEngine(undefined, log);
+  let softwareRendering = Boolean(options.softwareRendering);
+  const renders = async () => {
+    try {
+      return Boolean(
+        await checkHeadlessRenderer(binary, { world: "", headless: true, softwareRendering }),
+      );
+    } catch (error) {
+      log(`The engine cannot render here yet (${(error as Error).message.split("\n")[0]}).`);
+      return false;
+    }
+  };
+  if (!(await renders())) {
+    if (process.platform !== "linux") throw new Error("No renderer works for a headless engine here.");
+    log("Setting up CPU rendering, as zero engine install --software-rendering does.");
+    const { setupSoftwareRendering } = await import("./software-rendering.js");
+    await setupSoftwareRendering(binary);
+    softwareRendering = true;
+  }
+  const idleMinutes =
+    (options.idleMinutes ?? 90) > 0 && (await engineAcceptsArgument(binary, "--exit-after-idle-minutes"))
+      ? (options.idleMinutes ?? 90)
+      : undefined;
+  log(`Starting a local engine${softwareRendering ? " (CPU rendering)" : ""}.`);
+  const engine = await startLocalEngine(
+    {
+      name: options.name,
+      binary,
+      softwareRendering,
+      width: options.width ?? (softwareRendering ? 640 : 1280),
+      height: options.height ?? (softwareRendering ? 360 : 720),
+      idleMinutes,
+    },
+    engineEnvironment(),
+    log,
+  );
+  return {
+    world: { name: options.name, local: true },
+    engine: {
+      headless: true,
+      offline: true,
+      rendering: softwareRendering ? "cpu" : "gpu",
+      log: engine.log,
+    },
+    note: "This engine runs on this computer with no sign-in. Its first frames can take a minute on a CPU renderer. Publishing needs zero login.",
+  };
+}
+
+const localNextSteps = (world: string) =>
+  [
+    `Next (local engine "${world}"):`,
+    `  zero guide                         read the engine's guides (start with: zero guide readme)`,
+    `  zero run 'return 1 + 1'            run Luau in it`,
+    `  zero capture -o shot.png           see what it renders`,
+    `  zero close                         stop it`,
+  ].join("\n");
+
+/** Whether an error is the CLI having no sign-in. */
+const notSignedIn = (error: unknown) => /^Run zero login/.test((error as Error)?.message ?? "");
 
 /** The Luau a `zero run` argument list names: inline code, a file, or stdin. */
 export function runSource(
@@ -414,11 +489,57 @@ export async function runFirstRunCommand(
           : command === "publish"
             ? { publish: parsePublish(args) }
             : { guide: parseGuide(args) };
-  const endpoint = remoteUrl();
-  const conversation = await conversationId(endpoint, context);
-  const client = new McpHttpClient(endpoint, await cliBearer(), "zero-cli", conversation);
+  // An engine on this computer: `zero new --offline`, or `zero new` with no
+  // sign-in, starts one, and the other commands reach it while it runs.
+  if (parsed.new) {
+    let offline = Boolean(parsed.new.offline);
+    if (!offline) {
+      try {
+        await cliBearer();
+      } catch (error) {
+        if (!notSignedIn(error)) throw error;
+        log("Not signed in: starting an engine on this computer (zero login to make worlds in ZeroMind and publish).");
+        offline = true;
+      }
+    }
+    if (offline) {
+      const result = await newLocalEngine(parsed.new, log);
+      out(JSON.stringify(result, null, 2) + "\n");
+      log(localNextSteps(parsed.new.name));
+      return;
+    }
+  }
+  const { runningLocalEngine, LocalEngineClient } = await import("./local-engine.js");
+  const local = parsed.new ? undefined : runningLocalEngine();
+  if (local && parsed.publish)
+    throw new Error(
+      `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
+    );
+  let client: Client & { close(): Promise<void> };
+  if (local) {
+    // While a local engine runs, these commands reach it; say so, since a
+    // signed-in person may also have an engine in ZeroMind.
+    log(`(local engine "${local.name}"; zero close stops it)`);
+    client = new LocalEngineClient(local);
+  }
+  else {
+    const endpoint = remoteUrl();
+    const conversation = await conversationId(endpoint, context);
+    let bearer: string;
+    try {
+      bearer = await cliBearer();
+    } catch (error) {
+      if (!notSignedIn(error)) throw error;
+      throw new Error(
+        'No engine runs here: zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.',
+      );
+    }
+    client = new McpHttpClient(endpoint, bearer, "zero-cli", conversation);
+  }
   try {
     if (parsed.new) {
+      const endpoint = remoteUrl();
+      const conversation = await conversationId(endpoint, context);
       const result = await newWorld(client, parsed.new, conversation, log);
       out(JSON.stringify(result, null, 2) + "\n");
       log(nextSteps(parsed.new.name));
@@ -449,7 +570,7 @@ export async function runFirstRunCommand(
   }
 }
 
-function parseCapture(args: string[]): { output?: string; input: Record<string, unknown> } {
+export function parseCapture(args: string[]): { output?: string; input: Record<string, unknown> } {
   let output: string | undefined;
   let input: Record<string, unknown> = {};
   for (let i = 0; i < args.length; i++) {
@@ -461,6 +582,11 @@ function parseCapture(args: string[]): { output?: string; input: Record<string, 
         throw new Error("--input must be a JSON object");
       input = parsed as Record<string, unknown>;
     } else throw new Error(`Unexpected argument: ${args[i]}\nUsage: zero capture [-o <file.png>]`);
+  }
+  // The file's name chooses the image's format, unless the input names one.
+  if (output && input.format === undefined) {
+    if (/\.png$/i.test(output)) input = { ...input, format: "png" };
+    else if (/\.jpe?g$/i.test(output)) input = { ...input, format: "jpeg" };
   }
   return { output, input };
 }
