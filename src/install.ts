@@ -22,5 +22,5 @@ export const ensureRegistered = async (opts: { installName: string }): Promise<S
     install_name: opts.installName,
   };
   if (!existing?.session_token) patch.session_token = install_secret;
-  return updateCache(patch);
+  return await updateCache(patch);
 };

@@ -44,7 +44,7 @@ export const linkMachine = async (opts: {
   while (Date.now() < deadline) {
     const status = await pollLinkStatus(cache);
     if (status.status === "approved") {
-      const next = updateCache({ user_id: status.user_id });
+      const next = await updateCache({ user_id: status.user_id });
       opts.out(`Linked: this machine acts as @${status.username ?? "your bot"}.`);
       return next;
     }

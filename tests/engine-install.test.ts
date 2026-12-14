@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  KEPT_ENGINE_VERSIONS,
   chooseRelease,
+  engineRoot,
+  legacyEngineRoot,
   containedPath,
   installEngine,
   installedEngine,
@@ -63,6 +66,12 @@ it.skipIf(process.platform !== "linux")(
     const options = { platform: "linux" as const, arch: "x64", log: () => {} };
     const first = await installEngine(options);
     expect(first.binary).toContain(".appimage/squashfs-root/AppRun");
+    // The unpacked tree runs; the image is not kept beside it.
+    expect(
+      readdirSync(join(first.binary, "../../.."), { recursive: true }).some((n) =>
+        String(n).endsWith(".AppImage"),
+      ),
+    ).toBe(false);
     expect(execFileSync(first.binary, ["--version"], { encoding: "utf8" })).toBe(
       "linux-test-engine\n",
     );
@@ -145,4 +154,82 @@ it("selects numerically ordered full releases and refuses unsafe metadata and pa
   expect(platformChannel("darwin", "arm64")).toBe("osx");
   expect(platformChannel("linux", "x64")).toBe("linux");
   expect(() => platformChannel("linux", "arm64")).toThrow("No native release");
+});
+
+/** A release feed serving tests/fixtures/engine/tiny.nupkg under whatever version `feed.version` names. */
+async function tinyFeed(feed: { version: string; downloads: number }): Promise<void> {
+  const bytes = readFileSync("tests/fixtures/engine/tiny.nupkg");
+  server = createServer((req, res) => {
+    if (req.url?.endsWith(".json")) {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          Assets: [
+            {
+              PackageId: "ZeroEngine",
+              Version: feed.version,
+              Type: "Full",
+              FileName: "engine.nupkg",
+              Size: bytes.length,
+              SHA256: createHash("sha256").update(bytes).digest("hex"),
+            },
+          ],
+        }),
+      );
+    } else {
+      feed.downloads++;
+      res.end(bytes);
+    }
+  });
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  vi.stubEnv("ZEROMIND_ISSUER", `http://127.0.0.1:${(server.address() as { port: number }).port}`);
+}
+
+const versionDirectories = (directory: string) =>
+  existsSync(directory) ? readdirSync(directory).filter((n) => /^win-/.test(n)).sort() : [];
+
+it("installs engines in the data directory and keeps the current version and the one before", async () => {
+  root = mkdtempSync(join(tmpdir(), "zero-engine-data-"));
+  vi.stubEnv("ZERO_ENGINE_DIR", "");
+  delete process.env.ZERO_ENGINE_DIR;
+  vi.stubEnv("ZERO_DATA_DIR", join(root, "data"));
+  vi.stubEnv("ZEROMIND_CONFIG_DIR", join(root, "config"));
+  expect(engineRoot()).toBe(join(root, "data", "engines"));
+  const feed = { version: "0.0.1", downloads: 0 };
+  await tinyFeed(feed);
+  const options = { platform: "win32" as const, arch: "x64", log: () => {} };
+  for (const version of ["0.0.1", "0.0.2", "0.0.3", "0.0.4"]) {
+    feed.version = version;
+    await installEngine(options);
+  }
+  expect(KEPT_ENGINE_VERSIONS).toBe(2);
+  expect(versionDirectories(engineRoot()).map((n) => n.split("-")[1])).toEqual(["0.0.3", "0.0.4"]);
+  expect((await installedEngine())?.version).toBe("0.0.4");
+  // Stepping back to a kept version selects it without a download.
+  feed.version = "0.0.3";
+  const downloads = feed.downloads;
+  expect((await installEngine({ ...options, version: "0.0.3" })).version).toBe("0.0.3");
+  expect(feed.downloads).toBe(downloads);
+});
+
+it("moves an engine an older CLI kept in the configuration directory instead of downloading it", async () => {
+  root = mkdtempSync(join(tmpdir(), "zero-engine-legacy-"));
+  vi.stubEnv("ZERO_DATA_DIR", join(root, "data"));
+  vi.stubEnv("ZEROMIND_CONFIG_DIR", join(root, "config"));
+  const feed = { version: "0.0.1", downloads: 0 };
+  await tinyFeed(feed);
+  const options = { platform: "win32" as const, arch: "x64", log: () => {} };
+  // Two versions installed where CLI releases before 0.9 put them.
+  vi.stubEnv("ZERO_ENGINE_DIR", legacyEngineRoot());
+  await installEngine(options);
+  feed.version = "0.0.2";
+  await installEngine(options);
+  expect(versionDirectories(legacyEngineRoot())).toHaveLength(2);
+  delete process.env.ZERO_ENGINE_DIR;
+  const moved = await installEngine(options);
+  expect(feed.downloads).toBe(2);
+  expect(moved.binary.startsWith(join(root, "data", "engines"))).toBe(true);
+  expect(readFileSync(moved.binary, "utf8")).toBe("windows-test-engine");
+  // The older version left behind in the configuration directory is removed with it.
+  expect(existsSync(legacyEngineRoot())).toBe(false);
 });

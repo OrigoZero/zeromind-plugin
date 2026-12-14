@@ -26,7 +26,7 @@ describe("install registration", () => {
   });
 
   it("registers once and keeps an operator session token that is already there", async () => {
-    updateCache({ session_token: "ses_human" });
+    await updateCache({ session_token: "ses_human" });
     const first = await ensureRegistered({ installName: "zero-engine" });
     expect(first.install_secret?.startsWith("ins_sec_")).toBe(true);
     expect(loadCache()?.session_token).toBe("ses_human");

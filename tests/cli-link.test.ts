@@ -42,7 +42,7 @@ describe("zeromind link", () => {
       })
     ).json()) as { install_id: string; install_secret: string };
     mock.forceApprove(registered.install_id, "usr_already", false, { username: "brick-bot" });
-    updateCache({ ...registered, user_id: "usr_already" });
+    await updateCache({ ...registered, user_id: "usr_already" });
 
     const lines: string[] = [];
     const cache = await linkMachine({ out: (l) => lines.push(l), wait: async () => {} });
@@ -64,7 +64,7 @@ describe("zeromind link", () => {
     const previousHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
     process.env.HOME = home;
     process.env.USERPROFILE = home;
-    updateCache({ install_id: "inst_engine", install_secret: "ins_sec_engine", user_id: "usr_engine" });
+    await updateCache({ install_id: "inst_engine", install_secret: "ins_sec_engine", user_id: "usr_engine" });
     const printed: string[] = [];
     const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
       printed.push(String(chunk));
@@ -86,7 +86,7 @@ describe("zeromind link", () => {
 
   it("still reports the link when ZeroMind cannot be reached, without a handle", async () => {
     process.env.ZEROMIND_ISSUER = "http://127.0.0.1:9";
-    updateCache({ install_id: "inst_off", install_secret: "ins_sec_off", user_id: "usr_off" });
+    await updateCache({ install_id: "inst_off", install_secret: "ins_sec_off", user_id: "usr_off" });
     const lines: string[] = [];
     await linkMachine({ out: (l) => lines.push(l), wait: async () => {} });
     expect(lines.join("\n")).toBe("Already linked: this machine acts as your bot.");
@@ -103,7 +103,7 @@ describe("zeromind link", () => {
       })
     ).json()) as { install_id: string; install_secret: string };
     // A secret with no user_id is a registration nobody approved.
-    updateCache(registered);
+    await updateCache(registered);
 
     const lines: string[] = [];
     await linkMachine({ out: (l) => lines.push(l), wait: async () => {} });
@@ -130,7 +130,7 @@ describe("zeromind link", () => {
       })
     ).json()) as { install_id: string; install_secret: string };
     mock.forceApprove(registered.install_id, "usr_unlink");
-    updateCache({ ...registered, user_id: "usr_unlink", issuer: mock.url });
+    await updateCache({ ...registered, user_id: "usr_unlink", issuer: mock.url });
 
     const child = spawn(
       process.execPath,

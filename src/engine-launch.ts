@@ -11,6 +11,7 @@ import { cacheDir } from "./config.js";
 import { openWithPlatform } from "./cli-open.js";
 import { executeAndWait } from "./engine-execution.js";
 import { forgetEngine, recordEngine, updateEngine } from "./engine-registry.js";
+import { describeMissingLibrary, missingSharedLibrary } from "./runtime-libraries.js";
 
 type Session = {
   session_id: string;
@@ -311,7 +312,9 @@ export type RendererDiagnostic = {
 };
 
 /** What a failed renderer check tells the person, from what the engine printed. */
-export function describeRendererCheckFailure(output: string): string {
+export function describeRendererCheckFailure(output: string, release?: string): string {
+  const library = missingSharedLibrary(output);
+  if (library) return describeMissingLibrary(library, release);
   const glibc = /version `GLIBC_([0-9.]+)' not found/.exec(output);
   if (glibc)
     return (

@@ -112,6 +112,10 @@ launches it with an authorized handoff, and waits until commands work. Use
 `--browser` to open a browser engine. `--bin <path>` selects a particular native
 executable. Plain `zero open` uses the context from your environment.
 
+Engines are installed in the engine's data directory (`~/.local/share/zero/engines`
+on Linux; see `ZERO_DATA_DIR` below). Each install keeps the current version and the
+one before it, and removes older ones and those an earlier CLI kept under
+`~/.config/zero/engines`; a version a running engine was launched from stays.
 Linux AppImage updates are unpacked into the CLI-managed installation and run
 through their entrypoint, without requiring a FUSE mount or desktop installer.
 The Linux x64 distribution targets Ubuntu 24.04 or newer (glibc 2.39), including
@@ -134,7 +138,9 @@ defaults to 640 by 360. The engine release must expose `--check-renderer` and th
 hosted service must support authorized native launches.
 
 `zero engine doctor` initializes the offscreen renderer and reports the actual
-adapter, driver and framebuffer size as JSON. It runs without logging in or
+adapter, driver and framebuffer size as JSON. A shared library the engine needs and
+the system lacks is named, with the package that provides it on the system's Linux
+family. It runs without logging in or
 opening a world. Add `--software-rendering` to check CPU rendering specifically,
 or `--bin <path>` to check a particular executable.
 
@@ -205,7 +211,7 @@ Every command is idempotent: shared files (`AGENTS.md`, `GEMINI.md`, `CONVENTION
 
 ## Linking
 
-A machine links **once**, and the link is the same one the Zero engine uses: both read and write `session.json` in the OS config dir (`~/.config/zero/session.json`; `%APPDATA%\zero\session.json` on Windows; mode 0600 off Windows). Linking from either side links both, and unlinking revokes every harness on the machine at once.
+A machine links **once**, and the link is the same one the Zero engine uses: both read and write `session.json` in the OS config dir (`~/.config/zero/session.json`; `%APPDATA%\zero\session.json` on Windows; mode 0600 off Windows). Every writer, the CLI included, changes it under the same lock (`.session.json.lock` beside it, held through `flock` or `perl` on Linux and macOS and PowerShell on Windows) and replaces it in one step, so a change the engine makes at the same moment is kept. Linking from either side links both, and unlinking revokes every harness on the machine at once.
 
 ```
 npx -y @origozero/zeromind link                       # device code, approved in the browser
@@ -254,6 +260,7 @@ Two environment variables move the whole CLI to another backend:
 | Variable | Default | What it controls |
 |---|---|---|
 | `ZEROMIND_ISSUER` | `https://origozero.ai` | Base for every REST call (`/v1/installs/*`, `/v1/worlds`, …) **and** the `/mcp` URL written into a harness's config. Also the origin of the `/link` approval page. |
+| `ZERO_DATA_DIR` | `~/.local/share/zero` (XDG; `~/Library/Application Support/dev.OrigoZero.Zero` on macOS; `%APPDATA%\OrigoZero\Zero\data` on Windows) | The engine's data root. The CLI installs engines in its `engines/` directory (`ZERO_ENGINE_DIR` overrides that alone) and keeps the current version and the one before it. |
 | `ZEROMIND_CONFIG_DIR` | `~/.config/zero` (XDG; `%APPDATA%\zero` on Windows) | Where `session.json` — the `install_id` / `install_secret` this machine shares with the Zero engine — lives. Point it elsewhere (e.g. `~/.config/zero-local`) so a local backend gets a **fresh install identity** instead of replaying credentials registered against production. |
 
 For the local ZeroMind dev stack, point the issuer at the **front door** (`http://127.0.0.1:3003`), not the bare API on `:3001` — the front door serves the `/v1` REST surface, `/mcp`, and the web app (including `/link` and the `/edit/<guid>` engine pages) on one origin, which is what the CLI assumes.
