@@ -144,6 +144,7 @@ it("changes no system packages for an old engine and stops after a package-manag
   const services = {
     platform: "linux",
     root: false,
+    sudo: async () => true,
     probe: async (): Promise<RendererDiagnostic> => {
       throw new Error("no CPU renderer");
     },
@@ -164,4 +165,34 @@ it("changes no system packages for an old engine and stops after a package-manag
     }),
   ).rejects.toThrow("apt failed");
   expect(commands).toBe(1);
+});
+
+it("unpacks a CPU driver for this user when neither root nor noninteractive sudo is available", async () => {
+  const operations: string[] = [];
+  let installed = false;
+  const services = {
+    platform: "linux",
+    root: false,
+    sudo: async () => {
+      operations.push("sudo?");
+      return false;
+    },
+    userDriver: async () => {
+      operations.push("user driver");
+      installed = true;
+    },
+    probe: async () => {
+      operations.push("probe");
+      if (!installed) throw new Error("no CPU adapter");
+      return renderer;
+    },
+    capabilities: async () => "--software-rendering --check-renderer",
+    release: async () => "ID=debian",
+    run: async () => {
+      throw new Error("no system package manager runs without root");
+    },
+    log: () => {},
+  };
+  expect(await setupSoftwareRendering("native", services)).toEqual(renderer);
+  expect(operations).toEqual(["probe", "sudo?", "user driver", "probe"]);
 });

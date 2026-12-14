@@ -1,4 +1,5 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
+import { installedCpuDriver } from "./cpu-driver.js";
 import { promisify } from "node:util";
 import { existsSync, closeSync, openSync } from "node:fs";
 import { mkdir, open as openFile } from "node:fs/promises";
@@ -123,9 +124,20 @@ export function nativeLaunchArgs(options: OpenOptions, launchUrl: string): strin
 
 const runExecutable = promisify(execFile);
 
-/** Each engine establishes its own portable-application location. */
+/**
+ * The environment an engine runs in. Each engine establishes its own
+ * portable-application location, and a CPU Vulkan driver the CLI unpacked for
+ * this user (`installUserCpuDriver`) is added to the drivers the Vulkan loader
+ * reads.
+ */
 export function engineEnvironment(): NodeJS.ProcessEnv {
-  return { ...process.env, APPIMAGE: undefined, APPDIR: undefined };
+  const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE: undefined, APPDIR: undefined };
+  const driver = installedCpuDriver();
+  if (driver) {
+    const named = env.VK_ADD_DRIVER_FILES?.split(":").filter(Boolean) ?? [];
+    if (!named.includes(driver)) env.VK_ADD_DRIVER_FILES = [...named, driver].join(":");
+  }
+  return env;
 }
 
 /** The environment variable a launched engine reads the secret it signs its world-load reports with from. */
