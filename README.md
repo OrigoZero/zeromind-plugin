@@ -351,7 +351,12 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.8.3 provides agent-owned login, managed native installation and launch (kept
+0.9.0 is published as `@origozero/zero` and `@origozero/zeromind`. It takes a
+machine from install to a running engine on a new world in three commands
+(`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
+`zero guide` and `zero doctor` after it, a default context, engines in the data
+directory pruned to two versions, and `session.json` changed under the engine's
+lock. It provides agent-owned login, managed native installation and launch (kept
 current at every launch, listed by `zero engines` and stopped by `zero close`,
 headless ones stopping after `--idle-minutes` with no call), headless renderer
 diagnostics, world/branch/session selection, requests through the proxy and
@@ -393,7 +398,7 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it.
 2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version.
 
-Requires the `NPM_TOKEN` secret in repo settings, scoped to the `@origozero` npm org.
+Publishing authenticates with npm trusted publishing when `@origozero/zeromind` and `@origozero/zero` name `OrigoZero/zeromind-plugin`'s `publish.yml` as their trusted publisher, and otherwise with the `NPM_TOKEN` secret, a token that can publish every package of the `@origozero` npm org.
 
 ## Security
 

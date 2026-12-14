@@ -15,6 +15,10 @@ jobs:
           node-version: "20"
           cache: "npm"
           registry-url: "https://registry.npmjs.org"
+      # npm 11.5.1 or newer publishes through npm trusted publishing (OIDC, the
+      # job's id-token) when the package names this workflow as its publisher,
+      # and through NODE_AUTH_TOKEN otherwise.
+      - run: npm install -g npm@11.6.2
       - run: npm ci
       - run: npm run build
       - run: npm test
