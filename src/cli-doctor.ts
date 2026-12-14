@@ -198,9 +198,17 @@ export async function machineServices(): Promise<DoctorServices> {
     },
     agent: async () => {
       const { readState } = await import("./cli-state.js");
-      const own = readState<{ username?: string; user_id?: string }>("cli-agent.json");
-      if (own?.username && own.user_id) return { username: own.username };
-      return { error: "not signed in" };
+      const { loadCache, installSecret } = await import("./config.js");
+      const { verifyAgent } = await import("./cli-agent.js");
+      // The credential cliBearer would use, checked with the service.
+      const own = readState<{ install_secret?: string; session_token?: string }>("cli-agent.json");
+      const secret = own ? installSecret(own) : installSecret(loadCache());
+      if (!secret) return { error: "not signed in" };
+      try {
+        return { username: (await verifyAgent(secret, issuer(), { attempts: 1 })).username };
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
     },
     installed: installedEngine,
     help: async (binary) => {

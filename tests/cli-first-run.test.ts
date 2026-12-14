@@ -209,3 +209,10 @@ it("zero new sets up a CPU renderer for a refused renderer check or a missing li
   expect(rendererUnavailable(new Error("World not found: x"))).toBe(false);
   expect(rendererUnavailable(new Error("Engine readiness timed out."))).toBe(false);
 });
+
+it("takes Luau that starts with a comment, and widths from 1", () => {
+  expect(runSource(["-- check\nreturn 1"]).code).toBe("-- check\nreturn 1");
+  expect(() => runSource(["--jsn"])).toThrow("Unexpected argument: --jsn");
+  expect(() => parseNew(["a", "--width", "0"])).toThrow("from 1");
+  expect(parseNew(["a", "--idle-minutes", "0"]).idleMinutes).toBe(0);
+});

@@ -91,7 +91,9 @@ export function parseNew(args: string[]): NewOptions {
     else if (a === "--window") options.window = true;
     else if (a === "--width" || a === "--height" || a === "--idle-minutes") {
       const n = Number(required(args, ++i, a));
-      if (!Number.isInteger(n) || n < 0) throw new Error(`${a} takes a whole number`);
+      const least = a === "--idle-minutes" ? 0 : 1;
+      if (!Number.isInteger(n) || n < least)
+        throw new Error(`${a} takes a whole number${least ? " from 1" : ""}`);
       if (a === "--width") options.width = n;
       else if (a === "--height") options.height = n;
       else options.idleMinutes = n;
@@ -135,24 +137,36 @@ export async function newWorld(
   };
   let softwareRendering = Boolean(options.softwareRendering);
   let opened: Record<string, unknown>;
+  const launch = async (): Promise<Record<string, unknown>> => {
+    let opened: Record<string, unknown>;
+    try {
+      opened = await openEngine(client, { ...open, softwareRendering }, log);
+    } catch (error) {
+      if (options.window || !rendererUnavailable(error)) throw error;
+      log(`The engine cannot render here yet (${(error as Error).message.split("\n")[0]}).`);
+      if (process.platform === "linux") {
+        // What `zero engine install --software-rendering` does: the libraries and
+        // a CPU Vulkan driver, system-wide with root or sudo, else for this user.
+        log("Setting up CPU rendering, as zero engine install --software-rendering does.");
+        const { installedEngine } = await import("./engine-install.js");
+        const installed = await installedEngine();
+        if (!installed) throw error;
+        const { setupSoftwareRendering } = await import("./software-rendering.js");
+        await setupSoftwareRendering(installed.binary);
+      } else if (softwareRendering) throw error;
+      log("Rendering on the CPU.");
+      softwareRendering = true;
+      opened = await openEngine(client, { ...open, softwareRendering }, log);
+    }
+    return opened;
+  };
   try {
-    opened = await openEngine(client, { ...open, softwareRendering }, log);
+    opened = await launch();
   } catch (error) {
-    if (options.window || !rendererUnavailable(error)) throw error;
-    log(`The engine cannot render here yet (${(error as Error).message.split("\n")[0]}).`);
-    if (process.platform === "linux") {
-      // What `zero engine install --software-rendering` does: the libraries and
-      // a CPU Vulkan driver, system-wide with root or sudo, else for this user.
-      log("Setting up CPU rendering, as zero engine install --software-rendering does.");
-      const { installedEngine } = await import("./engine-install.js");
-      const installed = await installedEngine();
-      if (!installed) throw error;
-      const { setupSoftwareRendering } = await import("./software-rendering.js");
-      await setupSoftwareRendering(installed.binary);
-    } else if (softwareRendering) throw error;
-    log("Rendering on the CPU.");
-    softwareRendering = true;
-    opened = await openEngine(client, { ...open, softwareRendering }, log);
+    // The world exists; a second `zero new` would make another one.
+    throw new Error(
+      `${(error as Error).message}\nThe world "${created.name ?? options.name}" (${created.guid}) was created; once this is fixed, open it with zero open ${created.guid} --headless`,
+    );
   }
   return {
     world: {
@@ -185,7 +199,8 @@ export function runSource(
     if (a === "--json") json = true;
     else if (a === "-f" || a === "--file") take(readFileSync(required(args, ++i, a), "utf8"));
     else if (a === "-") take(readStdin());
-    else if (a.startsWith("--")) throw new Error(`Unexpected argument: ${a}`);
+    // Luau may start with a comment (`-- ...`); only a word shaped like an option is refused.
+    else if (/^--[a-z][a-z-]*$/.test(a)) throw new Error(`Unexpected argument: ${a}`);
     else if (/\.luau?$/.test(a) && existsSync(a) && statSync(a).isFile())
       take(readFileSync(a, "utf8"));
     else take(a);
