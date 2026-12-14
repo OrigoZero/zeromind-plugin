@@ -88,6 +88,19 @@ export const updateCache = (patch: Partial<SessionCache>): Promise<SessionCache>
 
 export const deleteCache = (): Promise<void> => changeCache((file) => file.remove());
 
+/**
+ * Change the session file by a function of what it holds at the moment of the
+ * change, under the lock. `decide` answers the file's next content, or
+ * `undefined` to leave it as it is; the answer is what the file then holds.
+ */
+export const reviseCache = (
+  decide: (current: SessionCache | undefined) => SessionCache | undefined,
+): Promise<SessionCache | undefined> =>
+  changeCache((file) => {
+    const next = decide(file.current);
+    return next === undefined ? file.current : file.write(next);
+  });
+
 /** The fields the machine's link owns. The rest of the cache — the engine's
  *  own session and the issuer it signed in against — is not this CLI's to
  *  throw away. */

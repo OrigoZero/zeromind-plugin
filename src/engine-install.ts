@@ -113,9 +113,17 @@ export async function pruneEngines(
   const used = (directory: string) =>
     inside(directory, current.binary) || running.some((binary) => inside(directory, binary));
   const removed: string[] = [];
+  // Pruning is housekeeping: a version that cannot be removed now (an engine
+  // the CLI did not launch runs from it, on Windows) is named and left for the next install.
   const remove = async (directory: string) => {
-    await rm(directory, { recursive: true, force: true });
-    removed.push(directory);
+    try {
+      await rm(directory, { recursive: true, force: true });
+      removed.push(directory);
+    } catch (error) {
+      log(
+        `Could not remove the older engine ${directory} (${(error as Error).message}); it is tried again on the next install.`,
+      );
+    }
   };
   const versions: Array<{ directory: string; version: string }> = [];
   for (const name of await readdir(root).catch(() => [] as string[])) {
@@ -142,7 +150,7 @@ export async function pruneEngines(
       const directory = join(legacy, name);
       if (VERSION_DIRECTORY.test(name) && !used(directory)) await remove(directory);
     }
-    await rm(join(legacy, "current.json"), { force: true });
+    await rm(join(legacy, "current.json"), { force: true }).catch(() => undefined);
     // An older CLI's lock and anything else it left keep the directory; an empty one goes.
     await rmdir(legacy).catch(() => undefined);
   }

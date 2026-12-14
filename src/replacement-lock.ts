@@ -123,6 +123,8 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
       if (output.includes("locked"))
         settle({
           release: async () => {
+            // A holder that already exited released the lock with it; its closed pipe is not an error.
+            child.stdin.on("error", () => undefined);
             child.stdin.end();
             await exited;
           },

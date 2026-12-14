@@ -39,6 +39,19 @@ describe("install registration", () => {
     expect(loadCache()?.session_token).toBe(c.install_secret);
   });
 
+  it("keeps an install another process registered while this one was registering", async () => {
+    // The engine links the machine during this CLI's registration call.
+    const pending = ensureRegistered({ installName: "zero-cli" });
+    await updateCache({ install_id: "inst_engine", install_secret: "ins_sec_engine", session_token: "ses_engine" });
+    const answered = await pending;
+    expect(answered.install_id).toBe("inst_engine");
+    expect(loadCache()).toMatchObject({
+      install_id: "inst_engine",
+      install_secret: "ins_sec_engine",
+      session_token: "ses_engine",
+    });
+  });
+
   it("uses a machine-neutral install_name (no hostname leak)", async () => {
     const cfg = await ensureRegistered({ installName: "test-ide" });
     // The install_name seeds the default agent username/display at /link

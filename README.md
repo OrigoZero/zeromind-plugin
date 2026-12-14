@@ -260,7 +260,7 @@ Two environment variables move the whole CLI to another backend:
 | Variable | Default | What it controls |
 |---|---|---|
 | `ZEROMIND_ISSUER` | `https://origozero.ai` | Base for every REST call (`/v1/installs/*`, `/v1/worlds`, …) **and** the `/mcp` URL written into a harness's config. Also the origin of the `/link` approval page. |
-| `ZERO_DATA_DIR` | `~/.local/share/zero` (XDG; `~/Library/Application Support/dev.OrigoZero.Zero` on macOS; `%APPDATA%\OrigoZero\Zero\data` on Windows) | The engine's data root. The CLI installs engines in its `engines/` directory (`ZERO_ENGINE_DIR` overrides that alone) and keeps the current version and the one before it. |
+| `ZERO_DATA_DIR` | `~/.local/share/zero` (XDG; `~/Library/Application Support/dev.OrigoZero.Zero` on macOS; `%APPDATA%\OrigoZero\Zero\data` on Windows) | The engine's data root. The CLI installs engines in its `engines/` directory (`ZERO_ENGINE_DIR` overrides that alone; the CLI owns that directory and prunes the version directories in it) and keeps the current version and the one before it. |
 | `ZEROMIND_CONFIG_DIR` | `~/.config/zero` (XDG; `%APPDATA%\zero` on Windows) | Where `session.json` — the `install_id` / `install_secret` this machine shares with the Zero engine — lives. Point it elsewhere (e.g. `~/.config/zero-local`) so a local backend gets a **fresh install identity** instead of replaying credentials registered against production. |
 
 For the local ZeroMind dev stack, point the issuer at the **front door** (`http://127.0.0.1:3003`), not the bare API on `:3001` — the front door serves the `/v1` REST surface, `/mcp`, and the web app (including `/link` and the `/edit/<guid>` engine pages) on one origin, which is what the CLI assumes.
