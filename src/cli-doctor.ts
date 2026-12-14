@@ -1,0 +1,254 @@
+// `zero doctor`: every step from an installed CLI to a running engine, checked
+// in order, one line each, with the fix for each one that fails.
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fetch } from "undici";
+import { issuer } from "./zeromind-client.js";
+import { proxyConfigured } from "./network.js";
+
+const run = promisify(execFile);
+
+export type Check = { name: string; status: "ok" | "warn" | "fail"; detail: string; fix?: string };
+
+/** The checks' outside world, replaceable in tests. */
+export type DoctorServices = {
+  nodeVersion: string;
+  platform: NodeJS.Platform;
+  arch: string;
+  env: NodeJS.ProcessEnv;
+  /** The release feed of this platform, fetched. */
+  feed: (url: string) => Promise<{ ok: boolean; status: number; latest?: string }>;
+  /** The signed-in agent, or why there is none. */
+  agent: () => Promise<{ username: string } | { error: string }>;
+  installed: () => Promise<{ binary: string; version: string } | undefined>;
+  /** What the engine printed for `--help`: its own failure when it cannot start. */
+  help: (binary: string) => Promise<{ ok: true } | { ok: false; output: string }>;
+  renderer: (
+    binary: string,
+    softwareRendering: boolean,
+  ) => Promise<{ adapter: string; kind: string } | { error: string }>;
+};
+
+const NODE_MINIMUM = 20;
+
+/** Run every check in order; a step that cannot run because an earlier one failed is not reported. */
+export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
+  const checks: Check[] = [];
+  const add = (check: Check) => checks.push(check);
+  const major = Number(services.nodeVersion.replace(/^v/, "").split(".")[0]);
+  add(
+    major >= NODE_MINIMUM
+      ? { name: "node", status: "ok", detail: `Node ${services.nodeVersion}` }
+      : {
+          name: "node",
+          status: "fail",
+          detail: `Node ${services.nodeVersion}; the CLI needs ${NODE_MINIMUM} or newer`,
+          fix: "Install Node 20 or newer (https://nodejs.org, or your package manager's nodejs 20+).",
+        },
+  );
+  const { platformChannel } = await import("./engine-install.js");
+  let channel: string | undefined;
+  try {
+    channel = platformChannel(services.platform, services.arch);
+    add({
+      name: "platform",
+      status: "ok",
+      detail: `${services.platform}/${services.arch} (${channel} engine)`,
+    });
+  } catch {
+    add({
+      name: "platform",
+      status: "fail",
+      detail: `${services.platform}/${services.arch} has no native engine release`,
+      fix: "The engine runs on Linux x64, macOS arm64 and Windows x64. On another machine, open worlds in a browser at https://origozero.ai.",
+    });
+  }
+  const base = issuer();
+  if (channel) {
+    const url = `${base}/engine/updates/releases.${channel}.json`;
+    try {
+      const feed = await services.feed(url);
+      add(
+        feed.ok
+          ? {
+              name: "service",
+              status: "ok",
+              detail: `${base} answers; newest engine ${feed.latest ?? "unknown"}`,
+            }
+          : {
+              name: "service",
+              status: "fail",
+              detail: `${url} answered ${feed.status}`,
+              fix: "Retry in a minute; if it persists, the service is down (https://origozero.ai).",
+            },
+      );
+    } catch (error) {
+      const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+      const code = cause?.code ?? "";
+      const tls = /CERT|SELF_SIGNED|UNABLE_TO|ISSUER/i.test(`${code} ${cause?.message ?? ""}`);
+      add({
+        name: "service",
+        status: "fail",
+        detail: `cannot reach ${base} (${code || (error as Error).message})`,
+        fix: tls
+          ? "A proxy on this network replaces TLS certificates: name its CA bundle in SSL_CERT_FILE or NODE_EXTRA_CA_CERTS."
+          : proxyConfigured(services.env)
+            ? "Check the proxy named in HTTPS_PROXY / HTTP_PROXY, and NO_PROXY."
+            : "Check this machine's network; set HTTPS_PROXY if it reaches the internet through a proxy.",
+      });
+    }
+  }
+  const agent = await services.agent();
+  add(
+    "username" in agent
+      ? { name: "login", status: "ok", detail: `signed in as agent @${agent.username}` }
+      : {
+          name: "login",
+          status: "fail",
+          detail: agent.error,
+          fix: "Run zero login (zero login --no-browser on a remote machine) and approve the code.",
+        },
+  );
+  if (!channel) return checks;
+  const installed = await services.installed();
+  if (!installed) {
+    add({
+      name: "engine",
+      status: "warn",
+      detail: "no engine installed yet",
+      fix: 'zero new "<name>" installs it on first use; zero engine install installs it now.',
+    });
+    return checks;
+  }
+  add({ name: "engine", status: "ok", detail: `${installed.version} at ${installed.binary}` });
+  const started = await services.help(installed.binary);
+  if (!started.ok) {
+    const { describeRendererCheckFailure } = await import("./engine-launch.js");
+    const [detail, ...fix] = describeRendererCheckFailure(started.output).split("\n");
+    add({ name: "libraries", status: "fail", detail, fix: fix.join(" ") || undefined });
+    return checks;
+  }
+  add({ name: "libraries", status: "ok", detail: "the engine starts" });
+  const gpu = await services.renderer(installed.binary, false);
+  if ("adapter" in gpu) {
+    add({ name: "renderer", status: "ok", detail: `${gpu.kind}: ${gpu.adapter}` });
+    return checks;
+  }
+  const cpu = await services.renderer(installed.binary, true);
+  add(
+    "adapter" in cpu
+      ? {
+          name: "renderer",
+          status: "ok",
+          detail: `no GPU renderer; CPU: ${cpu.adapter} (zero new uses it by itself)`,
+        }
+      : {
+          name: "renderer",
+          status: "fail",
+          detail: `no GPU or CPU renderer works (${gpu.error.split("\n")[0]})`,
+          fix:
+            services.platform === "linux"
+              ? "Install a Vulkan driver, or Mesa lavapipe for CPU rendering: zero engine install --software-rendering does that on Debian and Ubuntu."
+              : "Update the graphics driver.",
+        },
+  );
+  return checks;
+}
+
+export function formatChecks(checks: Check[]): string {
+  const width = Math.max(...checks.map((c) => c.name.length));
+  return (
+    checks
+      .map((c) => {
+        const mark = c.status === "ok" ? "ok  " : c.status === "warn" ? "warn" : "FAIL";
+        const line = `${mark}  ${c.name.padEnd(width)}  ${c.detail}`;
+        return c.fix ? `${line}\n      ${" ".repeat(width)}  fix: ${c.fix}` : line;
+      })
+      .join("\n") + "\n"
+  );
+}
+
+/** The real machine's services. */
+export async function machineServices(): Promise<DoctorServices> {
+  const { installedEngine } = await import("./engine-install.js");
+  const { checkHeadlessRenderer, engineEnvironment } = await import("./engine-launch.js");
+  return {
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    env: process.env,
+    feed: async (url) => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: "error" });
+      if (!response.ok) return { ok: false, status: response.status };
+      const manifest = (await response.json()) as {
+        Assets?: Array<{ Version?: string; Type?: string }>;
+      };
+      const versions = (manifest.Assets ?? [])
+        .filter((a) => a.Type === "Full" && a.Version)
+        .map((a) => a.Version!)
+        .sort((a, b) => {
+          const av = a.split(".").map(Number),
+            bv = b.split(".").map(Number);
+          for (let i = 0; i < Math.max(av.length, bv.length); i++)
+            if ((av[i] ?? 0) !== (bv[i] ?? 0)) return (bv[i] ?? 0) - (av[i] ?? 0);
+          return 0;
+        });
+      return { ok: true, status: response.status, latest: versions[0] };
+    },
+    agent: async () => {
+      const { readState } = await import("./cli-state.js");
+      const { loadCache, installSecret } = await import("./config.js");
+      const { verifyAgent } = await import("./cli-agent.js");
+      // The credential cliBearer would use, checked with the service.
+      const own = readState<{ install_secret?: string; session_token?: string; user_id?: string }>(
+        "cli-agent.json",
+      );
+      if (own && !own.user_id)
+        return { error: "a zero login was started and has not been approved" };
+      const secret = own ? installSecret(own) : installSecret(loadCache());
+      if (!secret) return { error: "not signed in" };
+      try {
+        return { username: (await verifyAgent(secret, issuer(), { attempts: 1 })).username };
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
+    },
+    installed: installedEngine,
+    help: async (binary) => {
+      try {
+        await run(binary, ["--help"], {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 30000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: engineEnvironment(),
+        });
+        return { ok: true };
+      } catch (error) {
+        const failure = error as Error & { stderr?: string };
+        return { ok: false, output: failure.stderr?.trim() || failure.message };
+      }
+    },
+    renderer: async (binary, softwareRendering) => {
+      try {
+        const report = await checkHeadlessRenderer(binary, {
+          world: "",
+          headless: true,
+          softwareRendering,
+        });
+        return report ? { adapter: report.adapter, kind: report.kind } : { error: "no diagnostic" };
+      } catch (error) {
+        return { error: (error as Error).message };
+      }
+    },
+  };
+}
+
+export async function runDoctorCli(args: string[]): Promise<void> {
+  const json = args.includes("--json");
+  if (args.some((a) => a !== "--json")) throw new Error("Usage: zero doctor [--json]");
+  const checks = await doctorChecks(await machineServices());
+  process.stdout.write(json ? JSON.stringify({ checks }, null, 2) + "\n" : formatChecks(checks));
+  if (checks.some((c) => c.status === "fail")) process.exitCode = 1;
+}

@@ -65,13 +65,23 @@ export async function credentialLock<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The context a command uses when none is named: the signed-in agent's own
+ * name, so one agent on a machine never needs `--context`. Several agents on
+ * one machine each name their own.
+ */
+export function defaultContext(): string {
+  try {
+    return readState<{ username?: string }>("cli-agent.json")?.username || "default";
+  } catch {
+    return "default";
+  }
+}
+
 /** A named context is scoped to this installation and the MCP endpoint. */
 export async function conversationId(endpoint: string, context?: string): Promise<string> {
-  const name = context ?? process.env.ZERO_CONTEXT ?? process.env.CODEX_THREAD_ID;
-  if (!name)
-    throw new Error(
-      "Choose an agent context with --context <name> or ZERO_CONTEXT; reuse it for subsequent commands.",
-    );
+  const name =
+    context ?? process.env.ZERO_CONTEXT ?? process.env.CODEX_THREAD_ID ?? defaultContext();
   const path = statePath("cli-identity.json");
   const derive = (identity: { id: string }) =>
     `zero-cli:${createHash("sha256")

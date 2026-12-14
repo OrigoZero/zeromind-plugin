@@ -8,14 +8,21 @@ import { streamShell } from "./shell-stream.js";
 import { shellInvocation } from "./shell-invocation.js";
 import { watchStdin, type StdinWatch } from "./stdin-prefetch.js";
 import { executeAndWait } from "./engine-execution.js";
+import { FIRST_RUN_HELP } from "./cli-first-run.js";
 
 /** How long the first call waits for a command whose stdin is complete before streaming takes over. */
 const INLINE_WINDOW_MS = 10_000;
 /** The same wait while stdin may still carry input or a person may still type, which streaming forwards. */
 const INLINE_OPEN_STDIN_WINDOW_MS = 2_000;
 
-export const REMOTE_HELP = `zero — use a Zero world through its hosted connection
+export const REMOTE_HELP = `zero: make games in Zero worlds from a terminal
 
+First run:
+  zero login                            approve this CLI's agent once (--no-browser on a remote machine)
+  zero new "My Game"                    create a world and open a headless engine on it
+  zero run 'return 1 + 1'               run Luau in that engine
+
+${FIRST_RUN_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -43,9 +50,10 @@ zero --context <agent> bash -s            read a shell script from host stdin
 zero --context <agent> bash -i            interactive shell with local line editing
 zero bash-env                            print a Bash startup file that routes commands to Zero
 
-ZERO_CONTEXT supplies --context. Codex's CODEX_THREAD_ID is used when present.
-Use a distinct context per agent; reuse it across calls to keep the engine pin
-and shell state. Worlds, files and shell execution live in the selected engine.
+ZERO_CONTEXT supplies --context. Codex's CODEX_THREAD_ID is used when present,
+and the signed-in agent's own name otherwise. Several agents on one machine
+each name their own context; reuse it across calls to keep the engine pin and
+shell state. Worlds, files and shell execution live in the selected engine.
 zero open uses the same managed launch with ZERO_CONTEXT or CODEX_THREAD_ID.
 zero open <world> --play opens the player; --dry-run previews an open URL.
 
@@ -154,6 +162,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   const command = args.shift();
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(REMOTE_HELP);
+    return;
+  }
+  const { FIRST_RUN_COMMANDS, runFirstRunCommand } = await import("./cli-first-run.js");
+  if ((FIRST_RUN_COMMANDS as readonly string[]).includes(command)) {
+    await runFirstRunCommand(command as (typeof FIRST_RUN_COMMANDS)[number], args, context);
     return;
   }
   if (command === "login") {
