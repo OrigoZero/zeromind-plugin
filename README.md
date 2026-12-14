@@ -176,8 +176,12 @@ or `--bin <path>` to check a particular executable.
 For a Debian/Ubuntu cloud machine, `zero engine install --software-rendering`
 also provisions the engine's runtime libraries, Vulkan loader and Mesa CPU
 driver if the renderer check fails. It uses the distribution's package repositories, running as root or
-through noninteractive `sudo`, then checks the renderer again. A working CPU
-renderer makes this step a no-op. Windows uses its D3D12 WARP driver. Other
+through noninteractive `sudo`, then checks the renderer again. With neither,
+it unpacks the distribution's `mesa-vulkan-drivers`, at the version of the Mesa
+already installed and checksum-verified, into the CLI's own directory, and
+every engine the CLI launches loads it through `VK_ADD_DRIVER_FILES`; the
+Vulkan loader and the libraries Mesa links must already be installed. A
+working CPU renderer makes this step a no-op. Windows uses its D3D12 WARP driver. Other
 Linux distributions can supply their Vulkan loader and lavapipe through their
 package manager, then verify them with `zero engine doctor --software-rendering`.
 
@@ -342,7 +346,7 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.8.2 provides agent-owned login, managed native installation and launch (kept
+0.8.3 provides agent-owned login, managed native installation and launch (kept
 current at every launch, listed by `zero engines` and stopped by `zero close`,
 headless ones stopping after `--idle-minutes` with no call), headless renderer
 diagnostics, world/branch/session selection, requests through the proxy and
@@ -351,7 +355,9 @@ alongside the existing harness integrations. A `zero bash` command that
 finishes within its window is one request to the engine, answered with its
 output and exit status. Operations use ZeroMind's
 hosted MCP endpoint. Native launches require its authorized handoff support;
-streaming and interactive commands require the engine's attached-shell API.
+streaming and interactive commands require the engine's attached-shell API. CPU rendering on a
+Debian/Ubuntu machine without root or sudo uses a Mesa driver the CLI unpacks
+for the user.
 
 ## Development
 
