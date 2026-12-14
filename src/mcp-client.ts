@@ -59,10 +59,79 @@ class HttpStatusError extends Error {
   }
 }
 
+/**
+ * Connection failures that happen before a byte of the request leaves this
+ * machine: the name did not resolve, nothing listened, or the connection was
+ * never made. The service received nothing.
+ */
+const NOT_SENT_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** The error code a failed `fetch` carries, from the error or its cause chain. */
+const failureCode = (error: unknown): string | undefined => {
+  for (
+    let e = error as { code?: unknown; cause?: unknown } | undefined, depth = 0;
+    e && depth < 4;
+    depth++
+  ) {
+    if (typeof e.code === "string") return e.code;
+    e = e.cause as typeof e;
+  }
+  return undefined;
+};
+
+const describeFailure = (error: unknown): string => {
+  const code = failureCode(error);
+  const cause = (error as { cause?: { message?: string } }).cause?.message;
+  const message = (error as Error).message ?? String(error);
+  return [message, cause, code && !`${message} ${cause}`.includes(code) ? code : undefined]
+    .filter(Boolean)
+    .join(": ");
+};
+
+/**
+ * A request that may have reached the service before its connection failed
+ * or its answer was lost. The service may have run it, so it is not sent
+ * again; `method` and `tool` name what was sent.
+ */
+export class OutcomeUnknownError extends Error {
+  constructor(
+    readonly method: string,
+    readonly tool: string | undefined,
+    url: string,
+    failure: string,
+  ) {
+    const what = tool ? `the call to ${tool}` : method;
+    super(
+      `${what} may have reached ${url} before the connection failed (${failure}). ` +
+        `Its outcome is unknown and it was not sent again: check whether it took effect before repeating it.`,
+    );
+  }
+}
+
+/** What a request is, for the error that reports it. */
+type Sent = { method: string; tool?: string };
+
+const sentOf = (body: unknown): Sent => {
+  const message = body as { method?: unknown; params?: { name?: unknown } };
+  return {
+    method: typeof message.method === "string" ? message.method : "request",
+    ...(typeof message.params?.name === "string" ? { tool: message.params.name } : {}),
+  };
+};
+
 export class McpHttpClient {
   private sessionId?: string;
   private initialized = false;
   private nextId = 1;
+  /** How many times the service forgot this client's transport session and a new one was opened. */
+  renewals = 0;
   // Its own connection pool, so `close()` can end every socket it opened:
   // a keep-alive connection left on the shared dispatcher outlives the work
   // and holds the CLI's event loop open after the last call.
@@ -91,15 +160,34 @@ export class McpHttpClient {
   }
 
   private async post(body: unknown): Promise<Response> {
-    const res = await fetch(this.url, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify(body),
-      dispatcher: this.agent,
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.url, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        dispatcher: this.agent,
+      });
+    } catch (error) {
+      const failure = describeFailure(error);
+      if (NOT_SENT_CODES.has(failureCode(error) ?? ""))
+        throw new Error(`could not reach ${this.url} (${failure}); nothing was sent`);
+      const sent = sentOf(body);
+      throw new OutcomeUnknownError(sent.method, sent.tool, this.url, failure);
+    }
     if (res.status === 401) {
       throw new Error(
         `${this.url} rejected this machine's credential (401); run \`zeromind login\` or \`zeromind link\` and try again`,
+      );
+    }
+    // A gateway that could not hand the request on, or lost the answer, cannot say whether the service ran it.
+    if (res.status === 502 || res.status === 504) {
+      const sent = sentOf(body);
+      throw new OutcomeUnknownError(
+        sent.method,
+        sent.tool,
+        this.url,
+        `answered ${res.status}: ${await res.text().catch(() => "")}`.trim(),
       );
     }
     if (!res.ok)
@@ -112,15 +200,24 @@ export class McpHttpClient {
 
   /**
    * Send a request on the conversation named in `_meta`, which the server keys its state on, and
-   * open a transport session only when the server asks for one (a 400 or 404 before any session
-   * exists). A request refused that way ran nothing, so sending it again is safe.
+   * open a transport session when the server asks for one: a 400 or 404 before any session
+   * exists, or a 404 to a request that named a session the server no longer knows (it restarted,
+   * or the session idled out). The server refuses those before it dispatches anything, so the
+   * request ran nothing and is sent again once, on the new session.
    */
   private async request(body: unknown): Promise<Response> {
     try {
       return await this.post(body);
     } catch (error) {
-      const status = (error as { status?: number }).status;
-      if (this.initialized || (status !== 400 && status !== 404)) throw error;
+      if (!(error instanceof HttpStatusError)) throw error;
+      const forgotten = error.status === 404 && this.sessionId !== undefined;
+      const asked = !this.initialized && (error.status === 400 || error.status === 404);
+      if (!forgotten && !asked) throw error;
+      if (forgotten) {
+        this.sessionId = undefined;
+        this.initialized = false;
+        this.renewals++;
+      }
       await this.initialize();
       return await this.post(body);
     }
@@ -156,7 +253,11 @@ export class McpHttpClient {
     await this.agent.close();
   }
 
-  /** Call one tool. A refusal comes back as `isError` with the server's text. */
+  /**
+   * Call one tool. A refusal comes back as `isError` with the server's text. A call whose
+   * connection fails after it was sent, or whose answer is lost on the way back, throws
+   * {@link OutcomeUnknownError} and is never sent again.
+   */
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
     const id = this.nextId++;
     const res = await this.request({
@@ -169,7 +270,12 @@ export class McpHttpClient {
         ...(this.conversation ? { _meta: { threadId: this.conversation } } : {}),
       },
     });
-    const message = await readMessage(res, id);
+    let message: JsonRpcMessage;
+    try {
+      message = await readMessage(res, id);
+    } catch (error) {
+      throw new OutcomeUnknownError("tools/call", name, this.url, describeFailure(error));
+    }
     if (message.error) return { text: message.error.message, isError: true };
     const text = (message.result?.content ?? [])
       .map((part) => part.text)
