@@ -201,3 +201,11 @@ it("doctor passes a ready machine and names the fix for each failure", async () 
   expect(none.find((c) => c.name === "renderer")?.fix).toContain("--software-rendering");
   expect(formatChecks(none)).toMatch(/FAIL\s+renderer/);
 });
+
+it("zero new sets up a CPU renderer for a refused renderer check or a missing library, nothing else", async () => {
+  const { rendererUnavailable } = await import("../src/cli-first-run.js");
+  expect(rendererUnavailable(new Error("Headless renderer check failed: no adapter"))).toBe(true);
+  expect(rendererUnavailable(new Error("The engine cannot start: this system has no libdbus-1.so.3, a shared library"))).toBe(true);
+  expect(rendererUnavailable(new Error("World not found: x"))).toBe(false);
+  expect(rendererUnavailable(new Error("Engine readiness timed out."))).toBe(false);
+});

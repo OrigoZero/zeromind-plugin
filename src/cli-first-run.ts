@@ -17,7 +17,7 @@ export const FIRST_RUN_COMMANDS = ["new", "run", "capture", "publish", "guide"] 
 export type FirstRunCommand = (typeof FIRST_RUN_COMMANDS)[number];
 
 export const FIRST_RUN_HELP = `zero new "<name>"                         create a world, install the engine if needed, and open it headless
-  --software-rendering                   render on the CPU (chosen by itself when no GPU renderer works)
+  --software-rendering                   render on the CPU (chosen, and set up on Linux, when no GPU renderer works)
   --window                               open a window instead of a headless engine
   --width <pixels> --height <pixels>     headless framebuffer size
   --idle-minutes <minutes>               stop the engine after this long with no call (default 90, 0 never)
@@ -59,13 +59,18 @@ const nextSteps = (world: string) =>
     `  zero publish -m "first version"    commit, push and share it`,
   ].join("\n");
 
-/** Whether an error from opening an engine is the GPU renderer check, which a CPU renderer may pass. */
-function gpuRendererRefused(error: unknown): boolean {
+/**
+ * Whether an error from opening an engine is the renderer check refusing, or
+ * the engine missing a library it needs: a CPU renderer set up for it can
+ * answer both.
+ */
+export function rendererUnavailable(error: unknown): boolean {
   const message = (error as Error).message ?? "";
   return (
     message.startsWith("Headless renderer check failed") ||
     message.startsWith("The engine did not confirm the requested offscreen") ||
-    message.startsWith("The engine returned no renderer diagnostic")
+    message.startsWith("The engine returned no renderer diagnostic") ||
+    message.startsWith("The engine cannot start: this system has no")
   );
 }
 
@@ -133,10 +138,19 @@ export async function newWorld(
   try {
     opened = await openEngine(client, { ...open, softwareRendering }, log);
   } catch (error) {
-    if (options.window || softwareRendering || !gpuRendererRefused(error)) throw error;
-    log(
-      `No GPU renderer works here (${(error as Error).message.split("\n")[0]}); rendering on the CPU.`,
-    );
+    if (options.window || !rendererUnavailable(error)) throw error;
+    log(`The engine cannot render here yet (${(error as Error).message.split("\n")[0]}).`);
+    if (process.platform === "linux") {
+      // What `zero engine install --software-rendering` does: the libraries and
+      // a CPU Vulkan driver, system-wide with root or sudo, else for this user.
+      log("Setting up CPU rendering, as zero engine install --software-rendering does.");
+      const { installedEngine } = await import("./engine-install.js");
+      const installed = await installedEngine();
+      if (!installed) throw error;
+      const { setupSoftwareRendering } = await import("./software-rendering.js");
+      await setupSoftwareRendering(installed.binary);
+    } else if (softwareRendering) throw error;
+    log("Rendering on the CPU.");
     softwareRendering = true;
     opened = await openEngine(client, { ...open, softwareRendering }, log);
   }

@@ -8,13 +8,14 @@ Three commands and one approval take a machine with Node 20 or newer to a runnin
 engine on a new world:
 
 ```sh
-npm install -g @origozero/zeromind
+npm install -g @origozero/zero
 zero login                 # approve the code in a browser, once (--no-browser on a remote machine)
 zero new "My Game"         # create the world, install the engine, open it headless
 ```
 
 `zero new` installs the native engine on first use, checks the renderer (a GPU,
-else a CPU renderer such as Mesa lavapipe, chosen by itself) and opens the world
+else a CPU renderer such as Mesa lavapipe, chosen by itself and on Linux set up the
+way `zero engine install --software-rendering` does) and opens the world
 in a headless engine that later commands reach without naming it. Then:
 
 ```sh
