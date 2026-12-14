@@ -17,10 +17,16 @@ const INLINE_OPEN_STDIN_WINDOW_MS = 2_000;
 
 export const REMOTE_HELP = `zero: make games in Zero worlds from a terminal
 
-First run:
-  zero login                            approve this CLI's agent once (--no-browser on a remote machine)
-  zero new "My Game"                    create a world and open a headless engine on it
+First run, no account needed:
+  zero new "My Game"                    install the engine and start it on this computer (offline when not signed in)
+  zero guide readme                     read how to build in it
   zero run 'return 1 + 1'               run Luau in that engine
+  zero capture -o shot.png              save what it renders as an image
+
+With an account (worlds in ZeroMind, publishing):
+  zero login --no-browser               approve this CLI's agent once; a person opens the printed link
+  zero new "My Game"                    create a world and open a headless engine on it
+  zero publish -m "first version"       commit, push and share it
 
 ${FIRST_RUN_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
@@ -183,7 +189,29 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   if (command === "engines") {
     if (args.length) throw new Error("Usage: zero engines");
     const { runningEngines } = await import("./engine-registry.js");
-    process.stdout.write(JSON.stringify({ engines: await runningEngines() }, null, 2) + "\n");
+    const { runningLocalEngine } = await import("./local-engine.js");
+    const local = runningLocalEngine();
+    process.stdout.write(
+      JSON.stringify(
+        {
+          engines: await runningEngines(),
+          ...(local
+            ? {
+                local: {
+                  name: local.name,
+                  pid: local.pid,
+                  offline: true,
+                  rendering: local.softwareRendering ? "cpu" : "gpu",
+                  log: local.log,
+                  startedAt: local.startedAt,
+                },
+              }
+            : {}),
+        },
+        null,
+        2,
+      ) + "\n",
+    );
     return;
   }
   if (command === "close") {
@@ -195,6 +223,17 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       else throw new Error("Usage: zero [--context <agent>] close [--session <id> | --all]");
     }
     if (all && session) throw new Error("Choose --session <id> or --all");
+    // The engine `zero new` started on this computer with no sign-in.
+    if (!session) {
+      const { stopLocalEngine } = await import("./local-engine.js");
+      const local = await stopLocalEngine();
+      if (local && !all) {
+        process.stdout.write(
+          JSON.stringify({ closed: [{ pid: local.pid, local: local.name }] }, null, 2) + "\n",
+        );
+        return;
+      }
+    }
     const { closeEngine, runningEngines } = await import("./engine-registry.js");
     const engines = await runningEngines();
     const conversation = all || session ? undefined : await conversationId(remoteUrl(), context);

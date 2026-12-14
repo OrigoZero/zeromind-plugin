@@ -337,7 +337,14 @@ export function describeRendererCheckFailure(output: string, release?: string): 
       `The engine cannot start on this system: it needs glibc ${glibc[1]} or newer, which this system's C library does not provide.\n` +
       "zero engine install installs the newest published engine; when that is the engine already installed, no published engine runs on this system's C library yet."
     );
-  return `Headless renderer check failed: ${output}\nUpdate the engine with zero engine install. CPU rendering requires a software graphics driver such as Mesa lavapipe on Linux or D3D12 WARP on Windows.`;
+  // The engine's note that it skipped its own update check (the CLI updates a
+  // CLI-managed engine itself) says nothing about the renderer.
+  const said = output
+    .split("\n")
+    .filter((line) => !line.startsWith("zero: update check skipped"))
+    .join("\n")
+    .trim();
+  return `Headless renderer check failed: ${said}\nUpdate the engine with zero engine install. CPU rendering requires a software graphics driver such as Mesa lavapipe on Linux or D3D12 WARP on Windows.`;
 }
 
 export async function checkHeadlessRenderer(

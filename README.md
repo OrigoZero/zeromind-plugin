@@ -7,10 +7,33 @@ Always use the scoped name: the unscoped `zero` package on npm is another projec
 
 The package connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
 
-## First run
+## First run, no account
+
+Two commands take a machine with Node 20 or newer to a running engine, with no
+sign-in and no one to approve anything:
+
+```sh
+npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
+zero new "My Game"          # installs the engine and starts it on this computer, headless and offline
+zero guide readme           # how to build in it
+zero run 'return 1 + 1'     # run Luau in it (a file: zero run game.luau)
+zero capture -o shot.png    # save what it renders
+zero close                  # stop it
+```
+
+The GitHub release carries the same build as npm (`npm install -g @origozero/zero`).
+Where the global prefix is not writable, add `--prefix ~/.local` and put
+`~/.local/bin` on `PATH`. Not signed in, `zero new` starts this local engine;
+`zero new --offline` starts it when signed in too. It renders on the CPU where no
+GPU renderer works (Mesa lavapipe on Linux, set up for the user without root when
+needed), and its first frames there take a minute. `zero run`, `zero capture` and
+`zero guide` reach it while it runs, and `zero engines` lists it. Its world stays
+on this computer: publishing needs an account.
+
+## First run with an account
 
 Three commands and one approval take a machine with Node 20 or newer to a running
-engine on a new world:
+engine on a new world in ZeroMind:
 
 ```sh
 npm install -g @origozero/zero
@@ -351,7 +374,10 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.9.0 is published as `@origozero/zero` and `@origozero/zeromind`. It takes a
+0.9.1 is published as `@origozero/zero` and `@origozero/zeromind`, and as
+`zero-cli.tgz` on each GitHub release. With no account, `zero new` starts an
+engine on this computer offline, which `zero run`, `zero capture` and `zero guide`
+reach. With an account, it takes a
 machine from install to a running engine on a new world in three commands
 (`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
 `zero guide` and `zero doctor` after it, a default context, engines in the data
