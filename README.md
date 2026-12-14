@@ -1,13 +1,18 @@
-# @origozero/zeromind
+# @origozero/zero
 
-`@origozero/zeromind` connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
+The `zero` CLI, published under two names from one build: `@origozero/zero` and
+`@origozero/zeromind` (the name installed harness configurations use). Install
+it with `npm install -g @origozero/zero`, or run it with `npx -y @origozero/zero`.
+Always use the scoped name: the unscoped `zero` package on npm is another project.
+
+The package connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
 
 ## Use your agent's shell
 
 Install the CLI and approve its browser sign-in once:
 
 ```sh
-npm install -g @origozero/zeromind
+npm install -g @origozero/zero
 zero login
 ```
 
@@ -357,7 +362,7 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 ## Releasing
 
 1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it.
-2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs.
+2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version.
 
 Requires the `NPM_TOKEN` secret in repo settings, scoped to the `@origozero` npm org.
 
