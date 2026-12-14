@@ -224,36 +224,29 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     }
     if (all && session) throw new Error("Choose --session <id> or --all");
     // The engine `zero new` started on this computer with no sign-in.
+    const closed: Array<Record<string, unknown>> = [];
     if (!session) {
       const { stopLocalEngine } = await import("./local-engine.js");
       const local = await stopLocalEngine();
-      if (local && !all) {
-        process.stdout.write(
-          JSON.stringify({ closed: [{ pid: local.pid, local: local.name }] }, null, 2) + "\n",
-        );
-        return;
-      }
+      if (local) closed.push({ pid: local.pid, local: local.name });
     }
     const { closeEngine, runningEngines } = await import("./engine-registry.js");
     const engines = await runningEngines();
-    const conversation = all || session ? undefined : await conversationId(remoteUrl(), context);
+    // With no engine in ZeroMind running, nothing needs a sign-in to decide.
+    const conversation =
+      all || session || !engines.length ? undefined : await conversationId(remoteUrl(), context);
     const chosen = engines.filter((e) =>
       all ? true : session ? e.sessionId === session : e.conversation === conversation,
     );
-    if (!chosen.length)
+    if (!chosen.length && !closed.length)
       throw new Error(
         engines.length
           ? "No running engine matches; zero engines lists the ones this CLI launched."
           : "No engine this CLI launched is running.",
       );
     for (const engine of chosen) await closeEngine(engine);
-    process.stdout.write(
-      JSON.stringify(
-        { closed: chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })) },
-        null,
-        2,
-      ) + "\n",
-    );
+    closed.push(...chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })));
+    process.stdout.write(JSON.stringify({ closed }, null, 2) + "\n");
     return;
   }
   if (command === "logout") {

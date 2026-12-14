@@ -196,7 +196,8 @@ export async function newLocalEngine(
 ): Promise<Record<string, unknown>> {
   const { launchableEngine, checkHeadlessRenderer, engineEnvironment, engineAcceptsArgument } =
     await import("./engine-launch.js");
-  const { startLocalEngine } = await import("./local-engine.js");
+  const { startLocalEngine, assertNoLocalEngine } = await import("./local-engine.js");
+  assertNoLocalEngine();
   const binary = await launchableEngine(undefined, log);
   let softwareRendering = Boolean(options.softwareRendering);
   const renders = async () => {
@@ -512,10 +513,15 @@ export async function runFirstRunCommand(
   const local = parsed.new ? undefined : runningLocalEngine();
   if (local && parsed.publish)
     throw new Error(
-      `The engine running here is the local one ("${local.name}"), which has no world in ZeroMind to publish. Sign in with zero login --no-browser, then zero new "<name>" makes a world there; zero close stops the local engine.`,
+      `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
     );
   let client: Client & { close(): Promise<void> };
-  if (local) client = new LocalEngineClient(local);
+  if (local) {
+    // While a local engine runs, these commands reach it; say so, since a
+    // signed-in person may also have an engine in ZeroMind.
+    log(`(local engine "${local.name}"; zero close stops it)`);
+    client = new LocalEngineClient(local);
+  }
   else {
     const endpoint = remoteUrl();
     const conversation = await conversationId(endpoint, context);

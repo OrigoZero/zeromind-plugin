@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -28,6 +28,9 @@ export type LocalEngine = {
   name: string;
   pid: number;
   keeper: number;
+  /** When each process started, as the kernel states it, where it does (Linux). */
+  pidStart?: string;
+  keeperStart?: string;
   port: number;
   token: string;
   softwareRendering: boolean;
@@ -47,6 +50,26 @@ function alive(pid: number): boolean {
   }
 }
 
+/**
+ * When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`
+ * field 22), or `undefined` where the kernel does not state it. A process id
+ * the system has given to another process since has another start.
+ */
+export function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `pid` is the process that started at `start` (any live `pid` where starts are not stated). */
+function same(pid: number, start: string | undefined): boolean {
+  if (!alive(pid)) return false;
+  return start === undefined || processStart(pid) === undefined || processStart(pid) === start;
+}
+
 function readState(): LocalEngine | Ended | undefined {
   try {
     return JSON.parse(readFileSync(localEngineStatePath(), "utf8")) as LocalEngine | Ended;
@@ -59,7 +82,36 @@ function readState(): LocalEngine | Ended | undefined {
 export function runningLocalEngine(): LocalEngine | undefined {
   const state = readState();
   if (!state || !("port" in state)) return undefined;
-  return alive(state.pid) ? state : undefined;
+  return same(state.pid, state.pidStart) ? state : undefined;
+}
+
+/** The lock a starting local engine holds, so a second start waits for none and starts none. */
+const startLockPath = () => join(dataDir(), "local-engine.lock");
+
+/** Take the start lock, or say who holds it. */
+function takeStartLock(): () => void {
+  const path = startLockPath();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      return () => rmSync(path, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const holder = Number(readFileSync(path, "utf8"));
+      if (Number.isInteger(holder) && holder > 0 && alive(holder))
+        throw new Error(`A local engine is already starting (zero new, process ${holder}); wait for it, or zero close.`);
+      rmSync(path, { force: true });
+    }
+  }
+  throw new Error(`Could not take ${path}`);
+}
+
+/** Refuse to start a second local engine, before anything is installed. */
+export function assertNoLocalEngine(): void {
+  const running = runningLocalEngine();
+  if (running) throw new Error(`A local engine already runs ("${running.name}"); zero close stops it.`);
 }
 
 /** The last lines of the local engine's log. */
@@ -88,10 +140,22 @@ export async function startLocalEngine(
   env: NodeJS.ProcessEnv,
   log: (line: string) => void,
 ): Promise<LocalEngine> {
-  const running = runningLocalEngine();
-  if (running) throw new Error(`A local engine already runs ("${running.name}"); zero close stops it.`);
   await mkdir(dataDir(), { recursive: true });
-  rmSync(localEngineStatePath(), { force: true });
+  const release = takeStartLock();
+  try {
+    assertNoLocalEngine();
+    rmSync(localEngineStatePath(), { force: true });
+    return await launch(options, env, log);
+  } finally {
+    release();
+  }
+}
+
+async function launch(
+  options: LocalStartOptions,
+  env: NodeJS.ProcessEnv,
+  log: (line: string) => void,
+): Promise<LocalEngine> {
   const args = [
     "--subclient",
     "--offline",
@@ -126,6 +190,9 @@ export async function startLocalEngine(
       }),
     },
   });
+  let keeperEnded: string | undefined;
+  child.on("exit", (code, signal) => (keeperEnded = `${code ?? signal}`));
+  child.on("error", (error) => (keeperEnded = error.message));
   child.unref();
   const deadline = Date.now() + (options.waitMs ?? 600_000);
   let nextNote = Date.now() + 20_000;
@@ -136,10 +203,17 @@ export async function startLocalEngine(
       throw new Error(
         `The local engine ended before it served (exit ${state.exited}). Its log ends:\n${await logTail(state.log)}`,
       );
-    if (Date.now() > deadline)
+    if (keeperEnded !== undefined)
       throw new Error(
-        `The local engine did not serve within ${Math.round((options.waitMs ?? 600_000) / 1000)} s. Its log ends:\n${await logTail(localEngineLogPath())}`,
+        `The process that holds the local engine ended (${keeperEnded}) before the engine served. The log ends:\n${await logTail(localEngineLogPath())}`,
       );
+    if (Date.now() > deadline) {
+      // An engine that serves after this would run with no one to reach it.
+      if (child.pid !== undefined && alive(child.pid)) process.kill(child.pid, "SIGTERM");
+      throw new Error(
+        `The local engine did not serve within ${Math.round((options.waitMs ?? 600_000) / 1000)} s and was stopped. Its log ends:\n${await logTail(localEngineLogPath())}`,
+      );
+    }
     if (Date.now() > nextNote) {
       log("Still starting (the first boot downloads the engine's built-in library)...");
       nextNote = Date.now() + 30_000;
@@ -151,16 +225,29 @@ export async function startLocalEngine(
 /** Stop the local engine, if one runs; answers the one it stopped. */
 export async function stopLocalEngine(): Promise<LocalEngine | undefined> {
   const engine = runningLocalEngine();
-  if (!engine) return undefined;
-  // The keeper closes the engine's stdin, which ends a sub-client, then exits.
-  for (const pid of [engine.keeper, engine.pid]) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      /* Already gone. */
+  if (!engine) {
+    // A state the keeper left behind names no live engine of ours.
+    rmSync(localEngineStatePath(), { force: true });
+    return undefined;
+  }
+  // SIGTERM to the keeper closes the engine's stdin, which ends a sub-client;
+  // what is still alive after that is killed, and only what is ours.
+  const ours: Array<[number, string | undefined]> = [
+    [engine.keeper, engine.keeperStart],
+    [engine.pid, engine.pidStart],
+  ];
+  for (const [pid, start] of ours) {
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      if (!same(pid, start)) break;
+      try {
+        process.kill(pid, signal);
+      } catch {
+        /* Already gone. */
+      }
+      const until = Date.now() + (signal === "SIGTERM" ? 15_000 : 5_000);
+      while (same(pid, start) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
     }
-    const until = Date.now() + 15_000;
-    while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    if (same(pid, start)) throw new Error(`Could not stop the local engine's process ${pid}.`);
   }
   rmSync(localEngineStatePath(), { force: true });
   return engine;
@@ -246,6 +333,3 @@ export class LocalEngineClient {
   async close(): Promise<void> {}
 }
 
-/** Whether the keeper's file sits beside this module, as a build ships it. */
-export const keeperShipped = () =>
-  existsSync(join(dirname(fileURLToPath(import.meta.url)), "local-engine-keeper.js"));

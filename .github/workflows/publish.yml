@@ -34,10 +34,13 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/zero-cli-$version.tgz"
+          # Only a plain X.Y.Z tag becomes the release releases/latest serves.
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then latest=--latest; else latest=--latest=false; fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz --clobber
+            gh release edit "$GITHUB_REF_NAME" "$latest"
           else
-            gh release create "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz --latest \
+            gh release create "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz "$latest" \
               --title "zero CLI $version" \
               --notes "Install with Node 20 or newer: \`npm install -g $url\` (or the newest release: \`npm install -g https://github.com/$GITHUB_REPOSITORY/releases/latest/download/zero-cli.tgz\`)."
           fi

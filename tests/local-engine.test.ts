@@ -146,3 +146,63 @@ it("asks the engine for the format the capture's file name names", async () => {
   expect(parseCapture(["-o", "shot.png", "--input", '{"format":"jpeg"}']).input).toEqual({ format: "jpeg" });
   expect(parseCapture([]).input).toEqual({});
 });
+
+it("never takes a process that reused the engine's id for the engine, and never signals it", async () => {
+  const { stopLocalEngine, processStart } = await import("../src/local-engine.js");
+  const start = processStart(process.pid);
+  if (start === undefined) return; // The kernel states no start times here.
+  const engine: LocalEngine = {
+    name: "Mine",
+    pid: process.pid,
+    keeper: process.pid,
+    pidStart: String(Number(start) + 1),
+    keeperStart: String(Number(start) + 1),
+    port: 1,
+    token: "t",
+    softwareRendering: true,
+    log: join(dir, "log"),
+    startedAt: "",
+  };
+  writeFileSync(localEngineStatePath(), JSON.stringify(engine));
+  expect(runningLocalEngine()).toBeUndefined();
+  // This test process holds the reused id; a stop that signalled it would end the run.
+  expect(await stopLocalEngine()).toBeUndefined();
+  expect(runningLocalEngine()).toBeUndefined();
+});
+
+it("starts, reaches and stops an engine through the keeper, and refuses a second", async () => {
+  const { chmodSync } = await import("node:fs");
+  // The build's modules: the keeper runs as its compiled file.
+  const local = await import("../dist/local-engine.js");
+  const engine = join(dir, "fake-engine");
+  writeFileSync(
+    engine,
+    `#!${process.execPath}
+const http = require("node:http");
+const server = http.createServer((req, res) => {
+  const ok = req.headers.authorization === "Bearer " + process.env.ZERO_SUBCLIENT_TOKEN;
+  res.statusCode = ok ? 200 : 401;
+  let body = ""; req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const id = ok ? JSON.parse(body).id : 0;
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { _meta: { zeroContent: { result: process.argv.slice(2) } }, content: [] } }));
+  });
+});
+server.listen(0, "127.0.0.1", () => console.log("ZERO_SUBCLIENT_READY " + process.env.ZERO_SUBCLIENT_LINK_SECRET + " port=" + server.address().port));
+process.stdin.on("end", () => process.exit(0));
+process.stdin.resume();
+`,
+  );
+  chmodSync(engine, 0o755);
+  const options = { name: "Mine", binary: engine, softwareRendering: true, width: 64, height: 36, waitMs: 20_000 };
+  const started = await local.startLocalEngine(options, process.env, () => {});
+  try {
+    expect(local.runningLocalEngine()?.port).toBe(started.port);
+    const answer = await new local.LocalEngineClient(started).callTool("execute", { code: "x" });
+    expect(answer.structuredContent).toMatchObject({ result: expect.arrayContaining(["--subclient", "--offline", "--software-rendering"]) });
+    await expect(local.startLocalEngine(options, process.env, () => {})).rejects.toThrow("already runs");
+  } finally {
+    expect((await local.stopLocalEngine())?.pid).toBe(started.pid);
+  }
+  expect(local.runningLocalEngine()).toBeUndefined();
+}, 30_000);

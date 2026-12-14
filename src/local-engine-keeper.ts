@@ -6,7 +6,7 @@
 // stating what to start, and the sub-client's credentials in its environment.
 
 import { spawn } from "node:child_process";
-import { createWriteStream, renameSync, writeFileSync } from "node:fs";
+import { createWriteStream, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 type Spec = {
   name: string;
@@ -29,7 +29,30 @@ function state(value: Record<string, unknown>): void {
   renameSync(temporary, spec.state);
 }
 
+/** When process `pid` started (`/proc/<pid>/stat` field 22), where the kernel states it. */
+function start(pid: number | undefined): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Remove the state file when it still states this keeper's engine. */
+function forget(): void {
+  try {
+    if (JSON.parse(readFileSync(spec.state, "utf8")).keeper === process.pid) rmSync(spec.state, { force: true });
+  } catch {
+    /* No state, or another's. */
+  }
+}
+
 const log = createWriteStream(spec.log, { flags: "w", mode: 0o600 });
+log.on("error", (error) => {
+  state({ name: spec.name, exited: `the log ${spec.log} cannot be written: ${error.message}`, log: spec.log });
+  process.exit(1);
+});
 const engine = spawn(spec.binary, spec.args, { stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true });
 let announced = false;
 let pending = "";
@@ -45,6 +68,8 @@ engine.stdout.on("data", (chunk: Buffer) => {
       name: spec.name,
       pid: engine.pid,
       keeper: process.pid,
+      pidStart: start(engine.pid),
+      keeperStart: start(process.pid),
       port: Number(port),
       token,
       softwareRendering: spec.softwareRendering,
@@ -61,6 +86,7 @@ engine.on("error", (error) => {
 });
 engine.on("exit", (code, signal) => {
   if (!announced) state({ name: spec.name, exited: code ?? signal ?? "unknown", log: spec.log });
+  else forget();
   log.end(() => process.exit(0));
 });
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
