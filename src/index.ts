@@ -18,6 +18,11 @@ const run = async (): Promise<void> => {
     await runEngineCli(argv.slice(1));
     return;
   }
+  if (command === "doctor") {
+    const { runDoctorCli } = await import("./cli-doctor.js");
+    await runDoctorCli(argv.slice(1));
+    return;
+  }
   if (command === "bash-env") {
     const { runBashEnvCli } = await import("./bash-env.js");
     runBashEnvCli(argv.slice(1));
@@ -41,6 +46,11 @@ const run = async (): Promise<void> => {
       "open",
       "engines",
       "close",
+      "new",
+      "run",
+      "capture",
+      "publish",
+      "guide",
     ].includes(command)
   ) {
     const { runRemoteCli } = await import("./cli-remote.js");

@@ -2,6 +2,33 @@
 
 `@origozero/zeromind` connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
 
+## First run
+
+Three commands and one approval take a machine with Node 20 or newer to a running
+engine on a new world:
+
+```sh
+npm install -g @origozero/zeromind
+zero login                 # approve the code in a browser, once (--no-browser on a remote machine)
+zero new "My Game"         # create the world, install the engine, open it headless
+```
+
+`zero new` installs the native engine on first use, checks the renderer (a GPU,
+else a CPU renderer such as Mesa lavapipe, chosen by itself) and opens the world
+in a headless engine that later commands reach without naming it. Then:
+
+```sh
+zero run 'return 1 + 1'               # run Luau in the engine; a .luau file or - (stdin) also works
+zero capture -o shot.png              # save what the engine renders
+zero guide                            # the engine's guides; zero guide <path> or zero guide "<words>"
+zero publish -m "first version"       # commit, push, take the world out of draft, print its address
+zero doctor                           # check every step, with the fix for each one that fails
+```
+
+`zero publish --keep-draft` pushes and leaves the world a draft only you can
+open. Commands use the signed-in agent's own name as their context; give several
+agents on one machine a context each with `--context <name>` or `ZERO_CONTEXT`.
+
 ## Use your agent's shell
 
 Install the CLI and approve its browser sign-in once:
@@ -36,7 +63,8 @@ pin between CLI processes. A disappeared engine is reported by the server.
 Release the context's connection when finished with `zero --context my-agent disconnect`.
 
 Set `ZERO_CONTEXT` to omit `--context`. Codex's `CODEX_THREAD_ID` is used when
-present and no explicit context was supplied. Different contexts keep separate
+present and no explicit context was supplied, and the signed-in agent's own name
+when neither is. Different contexts keep separate
 shell directories, variables and selected engines. `zero tools` returns the
 hosted tool catalogue and schemas; `zero call` reaches every operation it lists:
 
