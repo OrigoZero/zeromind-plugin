@@ -18,6 +18,31 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm publish --access public --provenance
+      # One build, two names: @origozero/zeromind (what every installed harness
+      # config names) and @origozero/zero (what people and agents guess). A name
+      # already at this version is left as it is, so a re-run finishes the other.
+      - name: Publish as @origozero/zeromind and @origozero/zero
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          for name in @origozero/zeromind @origozero/zero; do
+            if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            npm pkg set name="$name"
+            npm publish --access public --provenance --ignore-scripts
+          done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Both names carry the same version and bins
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          for name in @origozero/zeromind @origozero/zero; do
+            for attempt in 1 2 3 4 5 6; do
+              published=$(npm view "$name@$version" version 2>/dev/null || true)
+              [ "$published" = "$version" ] && break
+              sleep 10
+            done
+            test "$published" = "$version" || { echo "$name@$version is not on the registry"; exit 1; }
+            npm view "$name@$version" bin --json
+          done
