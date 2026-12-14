@@ -393,7 +393,7 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it.
 2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version.
 
-Requires the `NPM_TOKEN` secret in repo settings, scoped to the `@origozero` npm org.
+Publishing authenticates with npm trusted publishing when `@origozero/zeromind` and `@origozero/zero` name `OrigoZero/zeromind-plugin`'s `publish.yml` as their trusted publisher, and otherwise with the `NPM_TOKEN` secret, a token that can publish every package of the `@origozero` npm org.
 
 ## Security
 
