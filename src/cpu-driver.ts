@@ -4,8 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { fetch } from "undici";
 import { cacheDir } from "./config.js";
+import { request } from "./network.js";
 
 /**
  * Mesa's CPU Vulkan driver (lavapipe) unpacked into the CLI's own directory,
@@ -116,7 +116,7 @@ const defaults = {
   run: async (program: string, args: string[], cwd?: string): Promise<string> =>
     (await exec(program, args, { encoding: "utf8", cwd, maxBuffer: 16 * 1024 * 1024 })).stdout,
   download: async (url: string, destination: string): Promise<void> => {
-    const response = await fetch(url);
+    const response = await request(url);
     if (!response.ok) throw new Error(`${url} answered ${response.status}`);
     await writeFile(destination, Buffer.from(await response.arrayBuffer()));
   },

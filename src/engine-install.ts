@@ -21,7 +21,7 @@ import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
 import { open as openZip, type Entry, type ZipFile } from "yauzl";
 import { lock } from "proper-lockfile";
-import { fetch } from "undici";
+import { request } from "./network.js";
 import { cacheDir, dataDir } from "./config.js";
 import { runningEngines } from "./engine-registry.js";
 import { issuer } from "./zeromind-client.js";
@@ -350,7 +350,7 @@ export async function installEngine(
   const stage = join(root, `.install-${randomUUID()}`);
   try {
     const base = checkedEndpoint(`${issuer()}/engine/updates/`);
-    const response = await fetch(new URL(`releases.${channel}.json`, base), {
+    const response = await request(new URL(`releases.${channel}.json`, base), {
       signal: AbortSignal.timeout(30000),
       redirect: "error",
     });
@@ -404,7 +404,7 @@ export async function installEngine(
     const archive = join(stage, "package.nupkg"),
       payload = join(stage, "payload");
     await mkdir(payload);
-    const download = await fetch(new URL(asset.FileName, base), {
+    const download = await request(new URL(asset.FileName, base), {
       signal: AbortSignal.timeout(600000),
       redirect: "error",
     });

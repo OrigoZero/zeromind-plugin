@@ -12,6 +12,7 @@ import {
 } from "./zeromind-client.js";
 import { openWithPlatform } from "./cli-open.js";
 import { checkedEndpoint } from "./endpoint.js";
+import { describeUnreachable, noAnswer, unreachableReason } from "./network.js";
 
 const FILE = "cli-agent.json";
 type AgentCache = SessionCache & { issuer: string; username?: string };
@@ -58,6 +59,12 @@ export async function verifyAgent(
       // The body of a failed answer is not read; release the connection.
       await response.body?.cancel().catch(() => undefined);
     } catch (error) {
+      if (noAnswer(error)) {
+        const reason = unreachableReason(`${base}/v1/me`, error);
+        // This machine's network turned the request away: retrying changes nothing.
+        if (reason.kind !== "no-answer")
+          throw new Error(describeUnreachable(`${base}/v1/me`, error), { cause: error });
+      }
       const cause = (error as { cause?: { code?: string; message?: string } }).cause;
       // A redirect is the endpoint answering, not the service failing.
       if (/redirect/i.test(cause?.message ?? "")) throw error;

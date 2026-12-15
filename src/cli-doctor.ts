@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fetch } from "undici";
 import { issuer } from "./zeromind-client.js";
-import { proxyConfigured } from "./network.js";
+import { unreachableReason } from "./network.js";
 
 const run = promisify(execFile);
 
@@ -84,19 +84,8 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
             },
       );
     } catch (error) {
-      const cause = (error as { cause?: { code?: string; message?: string } }).cause;
-      const code = cause?.code ?? "";
-      const tls = /CERT|SELF_SIGNED|UNABLE_TO|ISSUER/i.test(`${code} ${cause?.message ?? ""}`);
-      add({
-        name: "service",
-        status: "fail",
-        detail: `cannot reach ${base} (${code || (error as Error).message})`,
-        fix: tls
-          ? "A proxy on this network replaces TLS certificates: name its CA bundle in SSL_CERT_FILE or NODE_EXTRA_CA_CERTS."
-          : proxyConfigured(services.env)
-            ? "Check the proxy named in HTTPS_PROXY / HTTP_PROXY, and NO_PROXY."
-            : "Check this machine's network; set HTTPS_PROXY if it reaches the internet through a proxy.",
-      });
+      const { detail, fix } = unreachableReason(url, error, services.env);
+      add({ name: "service", status: "fail", detail: `cannot reach ${base}: ${detail}`, fix });
     }
   }
   const agent = await services.agent();
