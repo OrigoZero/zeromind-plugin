@@ -61,6 +61,7 @@ const run = async (): Promise<void> => {
       "record",
       "logs",
       "status",
+      "mcp",
     ].includes(command)
   ) {
     const { runRemoteCli } = await import("./cli-remote.js");

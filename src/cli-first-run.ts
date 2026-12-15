@@ -769,53 +769,20 @@ export async function runFirstRunCommand(
   // An engine on this computer: `zero new --offline`, or `zero new` with no
   // sign-in, starts one, and the other commands reach it while it runs.
   if (parsed.new) {
-    let local = Boolean(parsed.new.offline);
-    let live: Awaited<ReturnType<typeof guestWorld>>;
-    if (!local) {
-      try {
-        await cliBearer();
-      } catch (error) {
-        if (!notSignedIn(error)) throw error;
-        log("Not signed in: making the world as a guest, with no account (zero login signs in).");
-        // Nothing to install or launch may run before this is known: a second
-        // local engine is refused before a world is made for it.
-        const { assertNoLocalEngine } = await import("./local-engine.js");
-        assertNoLocalEngine();
-        live = await guestWorld(parsed.new.name, log);
-        local = true;
-      }
-    }
-    if (local) {
-      let result: Record<string, unknown>;
-      try {
-        result = await newLocalEngine(parsed.new, log, live);
-      } catch (error) {
-        if (!live || !(error instanceof WorldLoadFailed)) throw error;
-        log(
-          `${error.message}\nStarting an engine on this computer with no world instead; nothing can be published from it. The world "${live.world.name}" (${live.world.guid}) stays in ZeroMind as this computer's guest.`,
-        );
-        live = undefined;
-        result = await newLocalEngine(parsed.new, log);
-      }
-      out(JSON.stringify(result, null, 2) + "\n");
-      log(localNextSteps(live?.world.name ?? parsed.new.name, Boolean(live)));
-      return;
-    }
-  }
-  const local = parsed.new ? undefined : runningLocalEngine();
-  if (local && parsed.publish && !local.world)
-    throw new Error(
-      `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
+    const started = await startGame(parsed.new, context, log);
+    out(JSON.stringify(started.result, null, 2) + "\n");
+    log(
+      started.local
+        ? localNextSteps(started.name, started.guest)
+        : nextSteps(parsed.new.name),
     );
+    return;
+  }
+  const local = runningLocalEngine();
+  if (local && parsed.publish) assertPublishable(local);
   const client = local ? localClient(local, log) : await hostedClient(context);
   try {
-    if (parsed.new) {
-      const endpoint = remoteUrl();
-      const conversation = await conversationId(endpoint, context);
-      const result = await newWorld(client, parsed.new, conversation, log);
-      out(JSON.stringify(result, null, 2) + "\n");
-      log(nextSteps(parsed.new.name));
-    } else if (parsed.run) {
+    if (parsed.run) {
       process.exitCode = await runLuau(client, parsed.run.code, parsed.run.json, out, err);
     } else if (parsed.capture?.describe) {
       const described = await describeScreen(client);
@@ -828,23 +795,121 @@ export async function runFirstRunCommand(
       out(saved.path + "\n");
       log(`Saved ${saved.mimeType}, ${saved.bytes} bytes. ${SHOW_PICTURE}`);
     } else if (parsed.publish) {
-      const { shellResult, shellCode } = await import("./cli-remote.js");
-      const shell = async (command: string) => {
-        const answer = await executeAndWait(client, shellCode(command));
-        const result = shellResult(outcomeData(answer));
-        if (!result) throw new Error(`The engine returned no shell result: ${answer.text}`);
-        return result;
-      };
-      const result = local?.world
-        ? await publishGuestWorld(local.world, parsed.publish, shell, log)
-        : await publishWorld(client, parsed.publish, shell, log);
-      out(JSON.stringify(result, null, 2) + "\n");
+      out(JSON.stringify(await publishOn(client, local, parsed.publish, log), null, 2) + "\n");
     } else if (parsed.guide !== undefined) {
       out((await readGuide(client, parsed.guide.topic)) + "\n");
     }
   } finally {
     await client.close();
   }
+}
+
+/** What {@link startGame} started. */
+export type StartedGame = {
+  /** What `zero new` prints. */
+  result: Record<string, unknown>;
+  /** The world's name. */
+  name: string;
+  /** Whether the engine runs on this computer, reached with no sign-in. */
+  local: boolean;
+  /** Whether its world is in ZeroMind as this computer's guest. */
+  guest: boolean;
+};
+
+/**
+ * Start a game as `zero new` does. With `offline`, or with no sign-in where
+ * ZeroMind cannot make a guest's world, an engine on this computer with no
+ * world; with no sign-in, an engine on this computer live in a world made as
+ * this computer's guest; signed in, a world in the account and a headless
+ * engine on it.
+ */
+export async function startGame(
+  options: NewOptions,
+  context: string | undefined,
+  log: (line: string) => void,
+): Promise<StartedGame> {
+  let local = Boolean(options.offline);
+  let live: Awaited<ReturnType<typeof guestWorld>>;
+  if (!local) {
+    try {
+      await cliBearer();
+    } catch (error) {
+      if (!notSignedIn(error)) throw error;
+      log("Not signed in: making the world as a guest, with no account (zero login signs in).");
+      // Nothing to install or launch may run before this is known: a second
+      // local engine is refused before a world is made for it.
+      const { assertNoLocalEngine } = await import("./local-engine.js");
+      assertNoLocalEngine();
+      live = await guestWorld(options.name, log);
+      local = true;
+    }
+  }
+  if (local) {
+    let result: Record<string, unknown>;
+    try {
+      result = await newLocalEngine(options, log, live);
+    } catch (error) {
+      if (!live || !(error instanceof WorldLoadFailed)) throw error;
+      log(
+        `${error.message}\nStarting an engine on this computer with no world instead; nothing can be published from it. The world "${live.world.name}" (${live.world.guid}) stays in ZeroMind as this computer's guest.`,
+      );
+      live = undefined;
+      result = await newLocalEngine(options, log);
+    }
+    await rememberEngineTools(log);
+    return { result, name: live?.world.name ?? options.name, local: true, guest: Boolean(live) };
+  }
+  const client = await hostedClient(context);
+  try {
+    const conversation = await conversationId(remoteUrl(), context);
+    const result = await newWorld(client, options, conversation, log);
+    return { result, name: options.name, local: false, guest: false };
+  } finally {
+    await client.close();
+  }
+}
+
+/**
+ * Keep the tool list of the local engine that runs, so `zero mcp` can list
+ * the engine's tools before it starts one. A list that cannot be read is
+ * left to the next start.
+ */
+export async function rememberEngineTools(log: (line: string) => void): Promise<void> {
+  const engine = runningLocalEngine();
+  if (!engine) return;
+  try {
+    const { saveEngineTools } = await import("./engine-tools.js");
+    saveEngineTools(await new LocalEngineClient(engine).listTools());
+  } catch (error) {
+    log(`Could not read the engine's tool list (${(error as Error).message.split("\n")[0]}).`);
+  }
+}
+
+/** Refuse to publish from a local engine whose world is on this computer only. */
+export function assertPublishable(local: LocalEngine): void {
+  if (!local.world)
+    throw new Error(
+      `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
+    );
+}
+
+/** Publish the world of the engine `client` reaches, as `zero publish` does. */
+export async function publishOn(
+  client: Client,
+  local: LocalEngine | undefined,
+  options: { message: string; keepDraft: boolean },
+  log: (line: string) => void,
+): Promise<Record<string, unknown>> {
+  const { shellResult, shellCode } = await import("./cli-remote.js");
+  const shell = async (command: string) => {
+    const answer = await executeAndWait(client, shellCode(command));
+    const result = shellResult(outcomeData(answer));
+    if (!result) throw new Error(`The engine returned no shell result: ${answer.text}`);
+    return result;
+  };
+  return local?.world
+    ? await publishGuestWorld(local.world, options, shell, log)
+    : await publishWorld(client, options, shell, log);
 }
 
 export type CaptureOptions = {
@@ -937,7 +1002,7 @@ export async function describeScreen(client: Client): Promise<{ text: string } &
   return value as { text: string } & Record<string, unknown>;
 }
 
-function parsePublish(args: string[]): { message: string; keepDraft: boolean } {
+export function parsePublish(args: string[]): { message: string; keepDraft: boolean } {
   let message = "Publish from the zero CLI";
   let keepDraft = false;
   for (let i = 0; i < args.length; i++) {
