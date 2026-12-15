@@ -101,6 +101,7 @@ it.skipIf(process.platform !== "linux")(
       ).toBe(join(work, ".zero"));
       expect(env.ZERO_DATA_DIR).toBe(join(work, ".zero"));
       expect(env.MESA_SHADER_CACHE_DIR).toBe(join(work, ".zero", "mesa-shader-cache"));
+    expect(env.ZERO_BLOB_CACHE_DIR).toBe(join(work, ".zero", "blob_cache"));
     }
     expect(said).toHaveLength(1);
     expect(said[0]).toContain(`${HOME_DATA} is held in memory (tmpfs)`);

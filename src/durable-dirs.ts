@@ -155,11 +155,13 @@ export function chooseDurableRoot(
 }
 
 /**
- * Use `root` as the data root, and keep Mesa's shader cache beside it (its own
- * default is under the home folder too), unless the person named one.
+ * Use `root` as the data root, with the engine's built-in library cache and
+ * Mesa's shader cache in it (each defaults under the home folder otherwise),
+ * unless the person named one.
  */
 function use(root: string, env: NodeJS.ProcessEnv): string {
   env.ZERO_DATA_DIR = root;
+  env.ZERO_BLOB_CACHE_DIR ??= join(root, "blob_cache");
   env.MESA_SHADER_CACHE_DIR ??= join(root, "mesa-shader-cache");
   return root;
 }
