@@ -41,9 +41,9 @@ const cell = (text) => String(text ?? "").replace(/\|/g, "\\|");
 const lines = [
   "## Platform matrix",
   "",
-  "The scripted path (install from the live line, `zero new`, `run`, `capture`, play, `capture`, `close`) in each platform's emulated machine and network.",
+  "The scripted path (install from the live line, `zero new`, `run`, `capture`, play, `capture`, `close`) in each platform's emulated machine and network. First picture: seconds from the first command to the first capture holding more than one colour.",
   "",
-  "| Profile | Tier | Result | Failed step | First PNG | Hosts asked | Why |",
+  "| Profile | Tier | Result | Failed step | First picture | Hosts asked | Why |",
   "|---|---|---|---|---|---|---|",
 ];
 for (const r of results) {

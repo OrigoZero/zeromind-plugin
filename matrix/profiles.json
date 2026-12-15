@@ -1,5 +1,5 @@
 {
-  "$comment": "Each profile is one platform's machine and network, emulated in a container. tier 'target' rows are the platforms Zero is made for first; 'secondary' rows are other cloud agents. A row with knownFailure is expected to fail at that step until its issue closes; the report shows it red with the issue, and a known failure that starts passing is reported too.",
+  "$comment": "Each profile is one platform's machine and network, emulated in a container. tier 'target' rows are the platforms Zero is made for first; 'secondary' rows are other cloud agents. A row with knownFailure is expected to fail at that step until its issue closes; the report shows it red with the issue, and a known failure that starts passing is reported too. A knownFailure with mayPass is a failure the runner's speed decides: the row is green when it passes.",
   "allowlists": {
     "package-managers": [
       "github.com",
@@ -77,7 +77,13 @@
       "network": {
         "mode": "direct"
       },
-      "imageUpdate": true
+      "imageUpdate": true,
+      "knownFailure": {
+        "step": "capture",
+        "issue": "OrigoZero/zero#34737",
+        "why": "the first capture is a single colour while llvmpipe (LLVM 19, Debian 13's driver) compiles the scene's pipelines; after an image update the CLI reinstalls the driver with sudo and the same happens",
+        "says": "single colour"
+      }
     },
     {
       "id": "muse",
@@ -130,6 +136,13 @@
         ],
         "tls": "none",
         "noProxy": "localhost,127.0.0.1"
+      },
+      "knownFailure": {
+        "step": "capture",
+        "issue": "OrigoZero/zero#34737",
+        "mayPass": true,
+        "why": "the first capture can be a single colour while the scene's pipelines compile (blank on a 4-core GitHub runner, a picture at 27 s on a faster host)",
+        "says": "single colour"
       }
     },
     {

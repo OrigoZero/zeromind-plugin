@@ -2,8 +2,8 @@
 # The scripted path an agent takes, run inside a profile's container as its
 # user: install the CLI from the live line, make a game engine, run Luau,
 # capture, enter play, capture again, close. Each step appends one JSON line to
-# $REPORT/steps.jsonl and keeps its output in $REPORT/<step>.log; the path stops
-# at the first step that fails.
+# $REPORT/steps.jsonl (steps-<phase>.jsonl after the first phase) and keeps its
+# output in $REPORT/<step>.log; the path stops at the first step that fails.
 #
 #   CLI      what npm installs (default: the newest GitHub release's tarball)
 #   PHASE    "first" (default) runs every step; "again" skips the install
@@ -37,7 +37,7 @@ step() {
     const tail = require("fs").readFileSync(log, "utf8").trimEnd().split("\n").slice(-12).join("\n");
     process.stdout.write(JSON.stringify({ step: name, phase, ok: rc === "0", exit: Number(rc),
       timedOut: rc === "124" || rc === "137", seconds: +(end - start).toFixed(1), at: +(end - t0).toFixed(1), tail }) + "\n");
-  ' "$name" "$rc" "$start" "$end" "$T0" "$log" "$PHASE" >>"$REPORT/steps.jsonl"
+  ' "$name" "$rc" "$start" "$end" "$T0" "$log" "$PHASE" >>"$REPORT/steps$SUFFIX.jsonl"
   [ "$rc" = 0 ] || exit 1
 }
 

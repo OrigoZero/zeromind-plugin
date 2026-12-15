@@ -178,9 +178,11 @@ async function main() {
       { encoding: "utf8", timeout: 60 * 60 * 1000 });
     const copied = tryRun(["cp", `${name}:/report/.`, out]);
     if (copied.status !== 0) say(`could not copy the report: ${copied.stderr.trim()}`);
-    const lines = existsSync(join(out, "steps.jsonl")) ? readFileSync(join(out, "steps.jsonl"), "utf8").trim().split("\n") : [];
-    result.steps = lines.filter(Boolean).map((line) => JSON.parse(line));
-    const failed = result.steps.find((s) => !s.ok);
+    const file = join(out, phase === "first" ? "steps.jsonl" : `steps-${phase}.jsonl`);
+    const lines = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+    const steps = lines.filter(Boolean).map((line) => JSON.parse(line));
+    result.steps.push(...steps);
+    const failed = steps.find((s) => !s.ok);
     if (failed || path.status !== 0) break;
     if (phase !== phases.at(-1)) {
       // An image update: the system's packages go, the home folder stays.
@@ -211,7 +213,8 @@ function judge() {
     }
   }
   const first = result.steps.find((s) => !s.ok) ?? failed;
-  const firstPng = result.steps.find((s) => s.step === "capture" && s.phase === "first" && s.ok);
+  // The first picture that shows something, whichever capture it came from.
+  const firstPng = result.steps.find((s) => s.step.startsWith("capture") && s.phase === "first" && s.ok);
   result.secondsToFirstPng = firstPng?.at;
   if (!first && result.steps.length < expected) {
     result.failedStep = order[result.steps.length % order.length] ?? "path";
@@ -223,7 +226,8 @@ function judge() {
   const passed = !result.failedStep;
   const known = profile.knownFailure;
   if (!known) result.status = passed ? "pass" : "fail";
-  else if (passed) result.status = "known-passes";
+  // A failure that depends on the runner's speed may pass; that row is green then.
+  else if (passed) result.status = known.mayPass ? "pass" : "known-passes";
   else
     result.status =
       result.failedStep === known.step && (!known.says || (result.reason ?? "").includes(known.says))
