@@ -5,6 +5,7 @@
 
 import { readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
 import { McpHttpClient, type ToolOutcome } from "./mcp-client.js";
 import { cliBearer } from "./cli-agent.js";
 import { conversationId } from "./cli-state.js";
@@ -17,8 +18,10 @@ export const FIRST_RUN_COMMANDS = ["new", "run", "capture", "publish", "guide"] 
 export type FirstRunCommand = (typeof FIRST_RUN_COMMANDS)[number];
 
 export const FIRST_RUN_HELP = `zero new "<name>"                         create a world, install the engine if needed, and open it headless
-  --offline                              start an engine on this computer with no sign-in (the default when
-                                         not signed in): run, capture and guide reach it; nothing is published
+                                         not signed in, the world is made as a guest: no account, and
+                                         zero publish answers a play link and a link to claim it
+  --offline                              start an engine on this computer with no world in ZeroMind (also
+                                         what happens when ZeroMind cannot be reached); nothing is published
   --software-rendering                   render on the CPU (chosen, and set up on Linux, when no GPU renderer works)
   --window                               open a window instead of a headless engine
   --width <pixels> --height <pixels>     headless framebuffer size
@@ -28,6 +31,7 @@ zero run <file.luau> | -f <file> | -      run a file, or the Luau on stdin
   --json                                 print the whole answer, logs included, as JSON
 zero capture [-o <file.png>]              save the engine's viewport as an image and print its path
 zero publish [-m "<message>"]             commit and push the world, take it out of draft, print its address
+                                         (as a guest: print the play link and the claim link to give the person)
   --keep-draft                           push but leave the world a draft only you can open
 zero guide [<topic>]                      list the engine's guides, or print the one a path or a search names
 `;
@@ -189,14 +193,27 @@ export async function newWorld(
   };
 }
 
+/** An engine started on a world in ZeroMind that it could not load. */
+export class WorldLoadFailed extends Error {}
+
 /** Install (when needed) and start an engine on this computer that needs no sign-in. */
 export async function newLocalEngine(
   options: NewOptions,
   log: (line: string) => void,
+  live?: { world: { guid: string; name: string }; userToken: string; expiresAt: string },
 ): Promise<Record<string, unknown>> {
-  const { launchableEngine, checkHeadlessRenderer, engineEnvironment, engineAcceptsArgument } =
-    await import("./engine-launch.js");
-  const { startLocalEngine, assertNoLocalEngine } = await import("./local-engine.js");
+  const {
+    launchableEngine,
+    checkHeadlessRenderer,
+    engineEnvironment,
+    engineAcceptsArgument,
+    LAUNCHER_SECRET_ENV,
+    LogFollower,
+    lastWorldLoadReport,
+    describeStoppedLoad,
+  } = await import("./engine-launch.js");
+  const { startLocalEngine, assertNoLocalEngine, runningLocalEngine, stopLocalEngine } =
+    await import("./local-engine.js");
   assertNoLocalEngine();
   const binary = await launchableEngine(undefined, log);
   let softwareRendering = Boolean(options.softwareRendering);
@@ -221,19 +238,77 @@ export async function newLocalEngine(
     (options.idleMinutes ?? 90) > 0 && (await engineAcceptsArgument(binary, "--exit-after-idle-minutes"))
       ? (options.idleMinutes ?? 90)
       : undefined;
-  log(`Starting a local engine${softwareRendering ? " (CPU rendering)" : ""}.`);
-  const engine = await startLocalEngine(
-    {
-      name: options.name,
-      binary,
-      softwareRendering,
-      width: options.width ?? (softwareRendering ? 640 : 1280),
-      height: options.height ?? (softwareRendering ? 360 : 720),
-      idleMinutes,
-    },
-    engineEnvironment(),
-    log,
+  log(
+    `Starting ${live ? `an engine live in "${live.world.name}"` : "a local engine"}${softwareRendering ? " (CPU rendering)" : ""}.`,
   );
+  let engine: Awaited<ReturnType<typeof startLocalEngine>>;
+  // The engine reports how its world load ends on lines signed with this.
+  const launcherSecret = randomBytes(24).toString("hex");
+  try {
+    engine = await startLocalEngine(
+      {
+        name: options.name,
+        binary,
+        softwareRendering,
+        width: options.width ?? (softwareRendering ? 640 : 1280),
+        height: options.height ?? (softwareRendering ? 360 : 720),
+        idleMinutes,
+        ...(live
+          ? {
+              world: live.world.guid,
+              userToken: live.userToken,
+              // An agent builds its game from nothing: the world starts empty,
+              // which also loads fastest on a CPU renderer.
+              ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
+            }
+          : {}),
+      },
+      live ? { ...engineEnvironment(), [LAUNCHER_SECRET_ENV]: launcherSecret } : engineEnvironment(),
+      log,
+    );
+    if (live) {
+      // The engine serves before its world is in: wait for the load to end,
+      // so the next command finds the world's scene.
+      const follower = new LogFollower(engine.log);
+      const deadline = Date.now() + 600_000;
+      let nextNote = Date.now() + 20_000;
+      for (;;) {
+        const report = lastWorldLoadReport(await follower.newLines(), launcherSecret, live.world.guid);
+        if (report?.outcome === "loaded") break;
+        if (report?.outcome === "stopped") {
+          await stopLocalEngine();
+          throw new WorldLoadFailed(describeStoppedLoad(report, engine.log));
+        }
+        if (!runningLocalEngine())
+          throw new WorldLoadFailed(`The engine stopped while loading the world. Its log: ${engine.log}`);
+        if (Date.now() > deadline) {
+          await stopLocalEngine();
+          throw new WorldLoadFailed(`The engine did not load the world within 600 s and was stopped. Its log: ${engine.log}`);
+        }
+        if (Date.now() > nextNote) {
+          log("Still loading the world...");
+          nextNote = Date.now() + 30_000;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      log("World loaded.");
+    }
+  } catch (error) {
+    if (!live || error instanceof WorldLoadFailed) throw error;
+    throw new Error(
+      `${(error as Error).message}\nThe world "${live.world.name}" (${live.world.guid}) was made in ZeroMind as this computer's guest; zero new "${options.name}" --offline starts an engine with no world instead.`,
+    );
+  }
+  if (live)
+    return {
+      world: { guid: live.world.guid, name: live.world.name, guest: true, expires_at: live.expiresAt },
+      engine: {
+        headless: true,
+        rendering: softwareRendering ? "cpu" : "gpu",
+        log: engine.log,
+      },
+      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}. Its first frames can take a minute on a CPU renderer. zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
+    };
   return {
     world: { name: options.name, local: true },
     engine: {
@@ -250,14 +325,42 @@ export async function newLocalEngine(
 export const SHOW_PICTURE =
   "Look at it, then show it to the person you work for: attach the image to your reply, so it shows in the chat.";
 
-const localNextSteps = (world: string) =>
+const localNextSteps = (world: string, guest = false) =>
   [
-    `Next (local engine "${world}"):`,
+    `Next (${guest ? "engine live in" : "local engine"} "${world}"):`,
     `  zero guide                         read the engine's guides (start with: zero guide readme)`,
     `  zero run 'return 1 + 1'            run Luau in it`,
     `  zero capture -o shot.png           see what it renders; attach the image to your reply`,
+    ...(guest
+      ? [`  zero publish -m "first version"    save it and get the play link and the claim link for the person`]
+      : []),
     `  zero close                         stop it`,
   ].join("\n");
+
+/**
+ * Make the world in ZeroMind as this computer's guest. Answers nothing when
+ * ZeroMind cannot be reached or makes no world for a guest here, having said
+ * why: the engine then starts with no world.
+ */
+async function guestWorld(
+  name: string,
+  log: (line: string) => void,
+): Promise<{ world: { guid: string; name: string }; userToken: string; expiresAt: string } | undefined> {
+  const { guestSession, createGuestWorld, ZeroMindUnavailable, GuestRefused } = await import("./guest.js");
+  try {
+    const { guest, minted } = await guestSession(log);
+    if (minted) log(`Started a guest identity in ZeroMind (no account), until ${guest.expires_at.slice(0, 10)}.`);
+    const world = await createGuestWorld(guest, name);
+    log(`Created world "${world.name}" (${world.guid}) as this computer's guest.`);
+    return { world, userToken: guest.session_token, expiresAt: guest.expires_at };
+  } catch (error) {
+    if (!(error instanceof ZeroMindUnavailable) && !(error instanceof GuestRefused)) throw error;
+    log(
+      `No world in ZeroMind: ${(error as Error).message}. Starting an engine on this computer with no world instead; nothing can be published from it (zero login signs in).`,
+    );
+    return undefined;
+  }
+}
 
 /** Whether an error is the CLI having no sign-in. */
 const notSignedIn = (error: unknown) => /^Run zero login/.test((error as Error)?.message ?? "");
@@ -387,28 +490,65 @@ async function connectedWorld(client: Client): Promise<string> {
   return world;
 }
 
-/** Commit everything, push, take the world out of draft (unless kept) and answer its address. */
-export async function publishWorld(
-  client: Client,
-  options: { message: string; keepDraft: boolean },
-  runShell: (command: string) => Promise<{ stdout: string; stderr: string; exitCode: number }>,
+type RunShell = (command: string) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+
+/** Commit everything in the engine's world and push it. */
+/** A `zm` failure that says the engine's live connection is still coming back: worth waiting for. */
+const reconnecting = (text: string) => /not connected to the live backend/.test(text);
+
+/**
+ * Run a `zm` command, waiting through a live connection the engine is
+ * re-establishing (it reconnects on its own after a drop) for up to `waitMs`.
+ */
+async function zmCommand(
+  runShell: RunShell,
+  command: string,
   log: (line: string) => void,
-): Promise<Record<string, unknown>> {
-  const world = await connectedWorld(client);
-  const status = await runShell("zm add . && zm status");
+  waitMs: number,
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const deadline = Date.now() + waitMs;
+  let said = false;
+  for (;;) {
+    const result = await runShell(command);
+    if (result.exitCode === 0 || !reconnecting(result.stderr + result.stdout) || Date.now() > deadline)
+      return result;
+    if (!said) log("The engine's live connection to ZeroMind is coming back; waiting for it.");
+    said = true;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(10_000, waitMs)));
+  }
+}
+
+async function commitAndPush(
+  message: string,
+  runShell: RunShell,
+  log: (line: string) => void,
+  reconnectWaitMs = 300_000,
+): Promise<void> {
+  const status = await zmCommand(runShell, "zm add . && zm status", log, reconnectWaitMs);
   if (status.exitCode !== 0)
     throw new Error(`zm add failed: ${(status.stderr || status.stdout).trim()}`);
   // `zm status` ends a clean report with git's own line.
   if (!/nothing to commit/.test(status.stdout)) {
-    const commit = await runShell(`zm commit -m ${shellQuote(options.message)}`);
+    const commit = await zmCommand(runShell, `zm commit -m ${shellQuote(message)}`, log, reconnectWaitMs);
     if (commit.exitCode !== 0)
       throw new Error(`zm commit failed: ${(commit.stderr || commit.stdout).trim()}`);
     log(commit.stdout.trim().split("\n")[0] ?? "Committed.");
   } else log("Nothing new to commit; pushing what is committed.");
-  const push = await runShell("zm push");
+  const push = await zmCommand(runShell, "zm push", log, reconnectWaitMs);
   if (push.exitCode !== 0)
     throw new Error(`zm push failed: ${(push.stderr || push.stdout).trim()}`);
   log(push.stdout.trim().split("\n").slice(-1)[0] || "Pushed.");
+}
+
+/** Commit everything, push, take the world out of draft (unless kept) and answer its address. */
+export async function publishWorld(
+  client: Client,
+  options: { message: string; keepDraft: boolean },
+  runShell: RunShell,
+  log: (line: string) => void,
+): Promise<Record<string, unknown>> {
+  const world = await connectedWorld(client);
+  await commitAndPush(options.message, runShell, log);
   let visibility: Record<string, unknown> = {};
   if (!options.keepDraft) {
     visibility = outcomeData(await client.callTool("world.undraft", { world })) as Record<
@@ -423,6 +563,51 @@ export async function publishWorld(
     ...(typeof visibility.visibility === "string" ? { visibility: visibility.visibility } : {}),
     ...(typeof visibility.note === "string" ? { note: visibility.note } : {}),
   };
+}
+
+/** What the person is told to do with a guest's links. */
+export const GIVE_LINKS =
+  "Give the person both links: the play link plays the game in a browser, on a phone too, with no account; the claim link keeps the world in their own ZeroMind account (they sign in or sign up there).";
+
+/**
+ * Publish a guest's world: commit and push it, then share it by link. Answers
+ * the play link and the claim link, or, where ZeroMind refuses to share it,
+ * the pushed world and why.
+ */
+export async function publishGuestWorld(
+  world: string,
+  options: { message: string; keepDraft: boolean },
+  runShell: RunShell,
+  log: (line: string) => void,
+): Promise<Record<string, unknown>> {
+  const { storedGuest, shareGuestWorld, GuestRefused } = await import("./guest.js");
+  const guest = storedGuest();
+  if (!guest)
+    throw new Error(
+      "This engine's world belongs to a guest this CLI no longer holds, so it cannot be shared from here.",
+    );
+  await commitAndPush(options.message, runShell, log);
+  if (options.keepDraft) return { world, draft: "kept" };
+  try {
+    const shared = await shareGuestWorld(guest, world);
+    log(GIVE_LINKS);
+    return {
+      world,
+      play_url: shared.play_url,
+      ...(shared.claim_url ? { claim_url: shared.claim_url } : {}),
+      ...(shared.expires_at ? { expires_at: shared.expires_at } : {}),
+      visibility: shared.visibility ?? "unlisted",
+      note: `Anyone with the play link can play it until ${shared.expires_at?.slice(0, 10) ?? "the guest ends"}; it is listed nowhere. Claimed, it becomes an ordinary world of that account.`,
+    };
+  } catch (error) {
+    if (!(error instanceof GuestRefused)) throw error;
+    return {
+      world,
+      pushed: true,
+      shared: false,
+      note: `Pushed, and private to this computer's guest: ${error.message}. zero login signs in to an account that can publish.`,
+    };
+  }
 }
 
 /** The guides hosted `guides` answers: the index, a guide by its path, or a search. */
@@ -496,26 +681,42 @@ export async function runFirstRunCommand(
   // An engine on this computer: `zero new --offline`, or `zero new` with no
   // sign-in, starts one, and the other commands reach it while it runs.
   if (parsed.new) {
-    let offline = Boolean(parsed.new.offline);
-    if (!offline) {
+    let local = Boolean(parsed.new.offline);
+    let live: Awaited<ReturnType<typeof guestWorld>>;
+    if (!local) {
       try {
         await cliBearer();
       } catch (error) {
         if (!notSignedIn(error)) throw error;
-        log("Not signed in: starting an engine on this computer (zero login to make worlds in ZeroMind and publish).");
-        offline = true;
+        log("Not signed in: making the world as a guest, with no account (zero login signs in).");
+        // Nothing to install or launch may run before this is known: a second
+        // local engine is refused before a world is made for it.
+        const { assertNoLocalEngine } = await import("./local-engine.js");
+        assertNoLocalEngine();
+        live = await guestWorld(parsed.new.name, log);
+        local = true;
       }
     }
-    if (offline) {
-      const result = await newLocalEngine(parsed.new, log);
+    if (local) {
+      let result: Record<string, unknown>;
+      try {
+        result = await newLocalEngine(parsed.new, log, live);
+      } catch (error) {
+        if (!live || !(error instanceof WorldLoadFailed)) throw error;
+        log(
+          `${error.message}\nStarting an engine on this computer with no world instead; nothing can be published from it. The world "${live.world.name}" (${live.world.guid}) stays in ZeroMind as this computer's guest.`,
+        );
+        live = undefined;
+        result = await newLocalEngine(parsed.new, log);
+      }
       out(JSON.stringify(result, null, 2) + "\n");
-      log(localNextSteps(parsed.new.name));
+      log(localNextSteps(live?.world.name ?? parsed.new.name, Boolean(live)));
       return;
     }
   }
   const { runningLocalEngine, LocalEngineClient } = await import("./local-engine.js");
   const local = parsed.new ? undefined : runningLocalEngine();
-  if (local && parsed.publish)
+  if (local && parsed.publish && !local.world)
     throw new Error(
       `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
     );
@@ -564,7 +765,9 @@ export async function runFirstRunCommand(
         if (!result) throw new Error(`The engine returned no shell result: ${answer.text}`);
         return result;
       };
-      const result = await publishWorld(client, parsed.publish, shell, log);
+      const result = local?.world
+        ? await publishGuestWorld(local.world, parsed.publish, shell, log)
+        : await publishWorld(client, parsed.publish, shell, log);
       out(JSON.stringify(result, null, 2) + "\n");
     } else if (parsed.guide !== undefined) {
       out((await readGuide(client, parsed.guide.topic)) + "\n");

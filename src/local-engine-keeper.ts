@@ -10,6 +10,7 @@ import { createWriteStream, readFileSync, renameSync, rmSync, writeFileSync } fr
 
 type Spec = {
   name: string;
+  world?: string;
   binary: string;
   args: string[];
   state: string;
@@ -66,6 +67,7 @@ engine.stdout.on("data", (chunk: Buffer) => {
     pending = "";
     state({
       name: spec.name,
+      ...(spec.world ? { world: spec.world } : {}),
       pid: engine.pid,
       keeper: process.pid,
       pidStart: start(engine.pid),

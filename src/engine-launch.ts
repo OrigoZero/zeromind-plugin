@@ -196,7 +196,7 @@ export function describeStoppedLoad(report: WorldLoadReport, logfile: string): s
 }
 
 /** Reads the lines an engine appends to its log, from where the last read ended. */
-class LogFollower {
+export class LogFollower {
   private offset = 0;
   private partial = "";
   constructor(private readonly path: string) {}

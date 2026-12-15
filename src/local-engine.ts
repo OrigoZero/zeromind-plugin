@@ -27,6 +27,8 @@ export const LOCAL_CLIENT_ID = "local";
 /** What the keeper states about the engine it holds. */
 export type LocalEngine = {
   name: string;
+  /** The ZeroMind world the engine is live in, when it is in one (a guest's). */
+  world?: string;
   pid: number;
   keeper: number;
   /** When each process started, as the kernel states it, where it does (Linux). */
@@ -148,6 +150,12 @@ export type LocalStartOptions = {
   width: number;
   height: number;
   idleMinutes?: number;
+  /** A ZeroMind world to go live in, as the identity `userToken` names; else the engine starts offline. */
+  world?: string;
+  /** The `ses_` the engine connects to `world` with, handed over in its environment. */
+  userToken?: string;
+  /** How a new `world` starts when this boot first seeds it (`--world-start`), where the engine takes it. */
+  worldStart?: string;
   /** How long to wait for the engine to serve; its first boot downloads the built-in library. */
   waitMs?: number;
 };
@@ -176,7 +184,8 @@ async function launch(
 ): Promise<LocalEngine> {
   const args = [
     "--subclient",
-    "--offline",
+    ...(options.world ? ["--world-guid", options.world] : ["--offline"]),
+    ...(options.world && options.worldStart ? ["--world-start", options.worldStart] : []),
     "--headless",
     "--headless-width",
     String(options.width),
@@ -198,8 +207,12 @@ async function launch(
       // Any tag from 1 up names this engine's task handles; the host engine a
       // sub-client normally has hands out its own, and here there is none.
       ZERO_SUBCLIENT_HANDLE_TAG: String(randomInt(1, 2 ** 31 - 1)),
+      // The engine takes its sign-in from here rather than its command line,
+      // which every process on the computer can read.
+      ...(options.world && options.userToken ? { ZERO_SUBCLIENT_USER_TOKEN: options.userToken } : {}),
       ZERO_LOCAL_ENGINE: JSON.stringify({
         name: options.name,
+        ...(options.world ? { world: options.world } : {}),
         binary: options.binary,
         args,
         state: localEngineStatePath(),
