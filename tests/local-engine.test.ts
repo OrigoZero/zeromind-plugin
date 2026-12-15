@@ -170,8 +170,8 @@ it("never takes a process that reused the engine's id for the engine, and never 
   expect(runningLocalEngine()).toBeUndefined();
 });
 
-it("reports an engine stopped when the processes it ended are left unreaped (#98)", async () => {
-  if (process.platform !== "linux") return; // Process states are read from /proc.
+// Process states are read from /proc.
+it.skipIf(process.platform !== "linux")("reports an engine stopped when the processes it ended are left unreaped (#98)", async () => {
   const { spawn } = await import("node:child_process");
   const { stopLocalEngine, processStart, processState } = await import("../src/local-engine.js");
   // A parent that never reaps, as a container's process 1 that is not an init:
