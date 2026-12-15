@@ -504,7 +504,8 @@ type RunShell = (command: string) => Promise<{ stdout: string; stderr: string; e
 
 /** Commit everything in the engine's world and push it. */
 /** A `zm` failure that says the engine's live connection is still coming back: worth waiting for. */
-const reconnecting = (text: string) => /not connected to the live backend/.test(text);
+export const reconnecting = (text: string) =>
+  /not connected to the live backend|live connection (dropped|lost)|SDK pump (stopped|exited)/.test(text);
 
 /**
  * Run a `zm` command, waiting through a live connection the engine is
