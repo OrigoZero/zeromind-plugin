@@ -381,13 +381,15 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.9.3 is `zero-cli.tgz` on each GitHub release (`npm install -g
+0.9.4 is `zero-cli.tgz` on each GitHub release (`npm install -g
 https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz`);
 the npm registry carries `@origozero/zeromind` 0.8.2 until its publish is
 authorized again (#93). Behind a proxy, calls to the engine on this computer go direct and a host the
 proxy refuses is named with what to allow; on a glibc older than the engine's
 (2.39) it says so before downloading anything. `zero capture` reminds an agent to attach the
-picture to its reply, so the person it works for sees the game. With no account, `zero new` makes the
+picture to its reply, so the person it works for sees the game. Where the home folder is
+held in memory (a tmpfs), the engine, its library and the games are kept on a disk instead,
+said once (`ZERO_DATA_DIR` chooses the folder). With no account, `zero new` makes the
 world as a guest and starts an engine on this computer live in it, which `zero run`, `zero capture`,
 `zero guide` and `zero publish` (a play link and a claim link) reach; with ZeroMind out of reach it
 starts the engine offline. With an account, it takes a
