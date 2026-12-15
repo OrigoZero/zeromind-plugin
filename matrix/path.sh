@@ -18,11 +18,27 @@ mkdir -p "$REPORT"
 T0=$(date +%s.%N)
 # The engine's own log goes with the report, however the path ends.
 keep_engine_log() {
-  for log in "${ZERO_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zero}/local-engine.log"; do
-    [ -f "$log" ] && cp "$log" "$REPORT/engine$SUFFIX.log"
+  local chosen
+  chosen=$(node -e 'try { process.stdout.write(require(process.argv[1]).root ?? "") } catch {}' \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/zero/data-root.json" 2>/dev/null)
+  for root in "${ZERO_DATA_DIR:-}" "$chosen" "${XDG_DATA_HOME:-$HOME/.local/share}/zero"; do
+    [ -n "$root" ] && [ -f "$root/local-engine.log" ] && { cp "$root/local-engine.log" "$REPORT/engine$SUFFIX.log"; break; }
   done
 }
-trap keep_engine_log EXIT
+# A home folder held in memory: what the path left there and in /tmp, measured
+# however the path ended (a step of its own, so a run over the limit fails).
+measure_tmpfs() {
+  [ -n "${TMPFS_LIMIT_MB:-}" ] || return 0
+  local log="$REPORT/tmpfs-use$SUFFIX.log" used
+  used=$(du -sxm "$HOME" /tmp 2>/dev/null | awk '{s+=$1} END {print s+0}')
+  { echo "$used MiB in $HOME and /tmp (limit $TMPFS_LIMIT_MB)"; du -xm --max-depth=4 "$HOME" /tmp 2>/dev/null | sort -rn | head -12; } >"$log"
+  node -e '
+    const [used, limit, log, phase] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({ step: "tmpfs-use", phase, ok: +used <= +limit, exit: +used <= +limit ? 0 : 1,
+      timedOut: false, seconds: 0, mib: +used, tail: require("fs").readFileSync(log, "utf8").trimEnd() }) + "\n");
+  ' "$used" "$TMPFS_LIMIT_MB" "$log" "$PHASE" >>"$REPORT/steps$SUFFIX.jsonl"
+}
+trap 'keep_engine_log; measure_tmpfs' EXIT
 
 step() {
   local name="$1" limit="$2"

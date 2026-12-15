@@ -132,6 +132,13 @@ async function main() {
   const mounts = [];
   if (profile.tmpfs?.home) mounts.push("--tmpfs", `${home}:rw,size=${profile.tmpfs.home},mode=1777`);
   if (profile.tmpfs?.tmp) mounts.push("--tmpfs", `/tmp:rw,size=${profile.tmpfs.tmp},mode=1777`);
+  if (profile.workspaceDisk) {
+    // The working directory on a disk of its own, as the platform mounts it.
+    const volume = `${tag}-workspace`;
+    made.volumes.push(volume);
+    run(["volume", "create", volume]);
+    mounts.push("-v", `${volume}:/workspace`);
+  }
   if (profile.imageUpdate) {
     const volume = `${tag}-home`;
     made.volumes.push(volume);
@@ -145,8 +152,8 @@ async function main() {
     run(["run", "-d", "--name", name, "--network", network, "--cpus", String(cores), "--memory", String(memoryCap),
       ...(profile.pid1Reaps ? ["--init"] : []), ...(profile.dropCaps ?? []).flatMap((c) => ["--cap-drop", c]),
       ...mounts, ...env, "-e", `HOME=${home}`, clientImage, "sleep", "infinity"]);
-    // A home folder mounted in (a tmpfs, the volume an image update keeps) belongs to the agent.
-    if (user !== "root") run(["exec", "--user", "root", name, "chown", `${user}:${user}`, home]);
+    // A home folder or working directory mounted in belongs to the agent.
+    if (user !== "root") run(["exec", "--user", "root", name, "chown", `${user}:${user}`, home, "/workspace"]);
     run(["cp", join(here, "path.sh"), `${name}:/usr/local/bin/zero-matrix-path`]);
     if (!/^https?:/.test(cli)) {
       run(["exec", "--user", "root", name, "mkdir", "-p", "/cli"]);
@@ -177,7 +184,8 @@ async function main() {
     const name = client(phase);
     say(`phase ${phase}: running the path (${cores} cores, ${result.machine.memoryMiB} MiB, ${net.mode}${net.tls === "intercept" ? ", TLS opened" : ""})`);
     const path = spawnSync(podman, ["exec", "--user", user, "-w", "/workspace", "-e", `PHASE=${phase}`,
-      "-e", `CLI=${/^https?:/.test(cli) ? cli : "/cli/zero-cli.tgz"}`, name, "bash", "/usr/local/bin/zero-matrix-path"],
+      "-e", `CLI=${/^https?:/.test(cli) ? cli : "/cli/zero-cli.tgz"}`,
+      ...(profile.tmpfs?.limitMiB ? ["-e", `TMPFS_LIMIT_MB=${profile.tmpfs.limitMiB}`] : []), name, "bash", "/usr/local/bin/zero-matrix-path"],
       { encoding: "utf8", timeout: PHASE_BUDGET_MS, maxBuffer: 16 << 20 });
     result.exec ??= {};
     result.exec[phase] = {
@@ -220,7 +228,10 @@ async function main() {
 
 function judge() {
   const failed = result.steps.find((s) => !s.ok);
-  const order = (phase) => (phase === "first" ? ["install"] : []).concat(["new", "run", "capture", "play", "capture-play", "close"]);
+  const order = (phase) =>
+    (phase === "first" ? ["install"] : [])
+      .concat(["new", "run", "capture", "play", "capture-play", "close"])
+      .concat(profile.tmpfs?.limitMiB ? ["tmpfs-use"] : []);
   // A capture must show something: more than one colour, and no one colour over 99.9 % of it.
   for (const step of result.steps.filter((s) => s.ok && s.step.startsWith("capture"))) {
     const file = join(out, `${step.step === "capture" ? "shot1" : "shot2"}${step.phase === "first" ? "" : `-${step.phase}`}.png`);

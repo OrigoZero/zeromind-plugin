@@ -40,7 +40,8 @@
       "memory": "9700m",
       "tmpfs": {
         "home": "4900m",
-        "tmp": "4900m"
+        "tmp": "4900m",
+        "limitMiB": 50
       },
       "pid1Reaps": false,
       "network": {
@@ -59,7 +60,8 @@
         "issue": "OrigoZero/zero#34737",
         "why": "the first capture is a single colour while llvmpipe (LLVM 19) compiles the scene's pipelines; later captures time out on the same stalls (#34696)",
         "says": "single colour"
-      }
+      },
+      "workspaceDisk": true
     },
     {
       "id": "grok-bot",
