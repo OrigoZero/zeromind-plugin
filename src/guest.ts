@@ -167,9 +167,16 @@ async function cachedGuest(): Promise<Guest | undefined> {
   return status.guest === true ? cached : undefined;
 }
 
-/** The guest this CLI works as: the one it holds, else a new one. */
-export async function guestSession(log: (line: string) => void): Promise<{ guest: Guest; minted: boolean }> {
-  const cached = await cachedGuest();
+/**
+ * The guest this CLI works as: the one it holds, else a new one. `fresh`
+ * mints a new one whatever is held (the held one keeps its worlds, and its
+ * claim link still claims them).
+ */
+export async function guestSession(
+  log: (line: string) => void,
+  fresh = false,
+): Promise<{ guest: Guest; minted: boolean }> {
+  const cached = fresh ? undefined : await cachedGuest();
   if (cached) return { guest: cached, minted: false };
   return { guest: await mint(log), minted: true };
 }

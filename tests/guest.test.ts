@@ -179,3 +179,30 @@ describe("guest", () => {
     expect(shared).toBeInstanceOf(GuestRefused);
   });
 });
+
+describe("guest: a fresh guest", () => {
+  let server: Server | undefined;
+  beforeEach(() => {
+    process.env.ZEROMIND_CONFIG_DIR = mkdtempSync(join(tmpdir(), "zm-guest-fresh-"));
+  });
+  afterEach(async () => {
+    delete process.env.ZEROMIND_CONFIG_DIR;
+    delete process.env.ZEROMIND_ISSUER;
+    await new Promise((r) => (server ? server.close(r) : r(undefined)));
+  });
+
+  it("mints a new guest when asked, whatever is held", async () => {
+    let mints = 0;
+    ({ server, url: process.env.ZEROMIND_ISSUER } = await serve((req, _body, res) => {
+      if (req.url === "/v1/auth/guest") {
+        mints++;
+        return json(res, 200, { user_id: `g${mints}`, session_token: `ses_g${mints}`, expires_at: future() });
+      }
+      json(res, 200, { guest: true });
+    }));
+    await guestSession(() => {});
+    const fresh = await guestSession(() => {}, true);
+    expect(fresh.minted).toBe(true);
+    expect(storedGuest()?.session_token).toBe("ses_g2");
+  });
+});

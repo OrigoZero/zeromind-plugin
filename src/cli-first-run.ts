@@ -348,9 +348,19 @@ async function guestWorld(
 ): Promise<{ world: { guid: string; name: string }; userToken: string; expiresAt: string } | undefined> {
   const { guestSession, createGuestWorld, ZeroMindUnavailable, GuestRefused } = await import("./guest.js");
   try {
-    const { guest, minted } = await guestSession(log);
+    let { guest, minted } = await guestSession(log);
     if (minted) log(`Started a guest identity in ZeroMind (no account), until ${guest.expires_at.slice(0, 10)}.`);
-    const world = await createGuestWorld(guest, name);
+    let world: { guid: string; name: string };
+    try {
+      world = await createGuestWorld(guest, name);
+    } catch (error) {
+      // The guest holds all the worlds it may: a new guest makes this one,
+      // and the old one's worlds stay with it, claimable as before.
+      if (minted || !(error instanceof GuestRefused) || error.limit !== "worlds") throw error;
+      log(`This computer's guest holds all the worlds a guest may (${error.message}); starting a new guest for this one.`);
+      ({ guest, minted } = await guestSession(log, true));
+      world = await createGuestWorld(guest, name);
+    }
     log(`Created world "${world.name}" (${world.guid}) as this computer's guest.`);
     return { world, userToken: guest.session_token, expiresAt: guest.expires_at };
   } catch (error) {
