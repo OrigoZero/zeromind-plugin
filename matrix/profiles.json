@@ -1,0 +1,238 @@
+{
+  "$comment": "Each profile is one platform's machine and network, emulated in a container. tier 'target' rows are the platforms Zero is made for first; 'secondary' rows are other cloud agents. A row with knownFailure is expected to fail at that step until its issue closes; the report shows it red with the issue, and a known failure that starts passing is reported too.",
+  "allowlists": {
+    "package-managers": [
+      "github.com",
+      "api.github.com",
+      "codeload.github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "raw.githubusercontent.com",
+      "registry.npmjs.org",
+      "pypi.org",
+      "archive.ubuntu.com",
+      "security.ubuntu.com",
+      "ppa.launchpad.net"
+    ]
+  },
+  "profiles": [
+    {
+      "id": "chatgpt-dot",
+      "tier": "target",
+      "title": "ChatGPT dot",
+      "source": "measured on the user's dot, .claude/chatgpt-vm-research/probe.md and R3 (2026-12-15)",
+      "image": {
+        "base": "docker.io/library/debian:13",
+        "packages": [
+          "libegl-mesa0",
+          "libgl1-mesa-dri",
+          "libglx-mesa0",
+          "libgles2",
+          "libvulkan1",
+          "libdbus-1-3",
+          "libasound2t64",
+          "git",
+          "python3"
+        ]
+      },
+      "user": "nonroot",
+      "cpus": 9,
+      "memory": "9700m",
+      "tmpfs": {
+        "home": "4900m",
+        "tmp": "4900m"
+      },
+      "workspace": "20g",
+      "pid1Reaps": false,
+      "network": {
+        "mode": "proxy",
+        "allow": "*",
+        "deny": [
+          "archive.ubuntu.com"
+        ],
+        "tls": "intercept",
+        "caInSystemStore": true,
+        "noProxy": "localhost,127.0.0.1,::1,.internal,.local,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,metadata.google.internal,.svc,.cluster.local"
+      },
+      "knownFailure": {
+        "step": "capture",
+        "issue": "OrigoZero/zero#34737",
+        "why": "the first capture is a single colour while llvmpipe (LLVM 19) compiles the scene's pipelines; later captures time out on the same stalls (#34696)",
+        "says": "single colour"
+      }
+    },
+    {
+      "id": "grok-bot",
+      "tier": "target",
+      "title": "Grok Bot",
+      "source": "docs.grok.com/grok-bot, R3 (2026-12-15)",
+      "image": {
+        "base": "docker.io/library/debian:13",
+        "packages": []
+      },
+      "user": "sudo",
+      "cpus": 8,
+      "memory": "16g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "direct"
+      },
+      "imageUpdate": true
+    },
+    {
+      "id": "muse",
+      "tier": "target",
+      "title": "Meta Muse",
+      "source": "Meta's published Muse Secure VM design and press, R3 (2026-12-15); not measured",
+      "image": {
+        "base": "docker.io/library/debian:13",
+        "packages": []
+      },
+      "user": "root",
+      "cpus": 2,
+      "memory": "7700m",
+      "pid1Reaps": true,
+      "dropCaps": [
+        "NET_ADMIN"
+      ],
+      "network": {
+        "mode": "proxy",
+        "allow": "*",
+        "tls": "intercept",
+        "askPerHost": true,
+        "noProxy": "localhost,127.0.0.1,::1"
+      },
+      "knownFailure": {
+        "step": "capture",
+        "issue": "OrigoZero/zero#34696",
+        "why": "on 2 cores, llvmpipe (LLVM 19) pipeline builds stall the frame loop past the CLI's 120 s capture limit",
+        "says": "timed out"
+      }
+    },
+    {
+      "id": "ubuntu-root",
+      "tier": "secondary",
+      "title": "Ubuntu 24.04 as root, origozero.ai allowed (Claude Code on the web, Codex, Copilot with the domain added)",
+      "source": "R1 section 3 row 2",
+      "image": {
+        "base": "docker.io/library/ubuntu:24.04",
+        "packages": []
+      },
+      "user": "root",
+      "cpus": 4,
+      "memory": "8g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "proxy",
+        "allow": [
+          "@package-managers",
+          "origozero.ai"
+        ],
+        "tls": "none",
+        "noProxy": "localhost,127.0.0.1"
+      }
+    },
+    {
+      "id": "claude-web",
+      "tier": "secondary",
+      "title": "Claude Code on the web, default allowlist",
+      "source": "R1 section 3 row 9",
+      "image": {
+        "base": "docker.io/library/ubuntu:24.04",
+        "packages": []
+      },
+      "user": "root",
+      "cpus": 4,
+      "memory": "8g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "proxy",
+        "allow": [
+          "@package-managers"
+        ],
+        "tls": "none",
+        "noProxy": "localhost,127.0.0.1"
+      },
+      "knownFailure": {
+        "step": "new",
+        "issue": "OrigoZero/zero#34724",
+        "why": "the engine downloads from origozero.ai, which the default allowlist refuses (MA3: mirror on GitHub Releases)",
+        "says": "allow origozero.ai"
+      }
+    },
+    {
+      "id": "codex-plus",
+      "tier": "secondary",
+      "title": "Codex Cloud, restricted network, Plus (2 cores)",
+      "source": "R1 sections 2.1 and 3 row 3",
+      "image": {
+        "base": "docker.io/library/ubuntu:24.04",
+        "packages": []
+      },
+      "user": "root",
+      "cpus": 2,
+      "memory": "8g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "proxy",
+        "allow": [
+          "@package-managers"
+        ],
+        "tls": "none",
+        "noProxy": "localhost,127.0.0.1"
+      },
+      "knownFailure": {
+        "step": "new",
+        "issue": "OrigoZero/zero#34724",
+        "why": "the engine downloads from origozero.ai, which the package-manager preset refuses (MA3)",
+        "says": "allow origozero.ai"
+      }
+    },
+    {
+      "id": "bare-nonroot",
+      "tier": "secondary",
+      "title": "Ubuntu 24.04, no root, no sudo, bare image",
+      "source": "R1 section 3 row 1",
+      "image": {
+        "base": "docker.io/library/ubuntu:24.04",
+        "packages": []
+      },
+      "user": "nonroot",
+      "cpus": 4,
+      "memory": "8g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "direct"
+      },
+      "knownFailure": {
+        "step": "new",
+        "issue": "OrigoZero/zero#34704",
+        "why": "the engine needs libdbus-1.so.3 and libasound.so.2, which a bare image lacks and only root can install (MA4)",
+        "says": "libdbus-1.so.3"
+      }
+    },
+    {
+      "id": "devin-default",
+      "tier": "secondary",
+      "title": "Ubuntu 22.04 (glibc 2.35), root (Devin's default image)",
+      "source": "R1 section 3 row 8",
+      "image": {
+        "base": "docker.io/library/ubuntu:22.04",
+        "packages": []
+      },
+      "user": "root",
+      "cpus": 4,
+      "memory": "8g",
+      "pid1Reaps": true,
+      "network": {
+        "mode": "direct"
+      },
+      "knownFailure": {
+        "step": "new",
+        "issue": "OrigoZero/zero#34725",
+        "why": "the Linux engine needs glibc 2.39 (MA13: glibc 2.35)",
+        "says": "needs glibc 2.39 or newer"
+      }
+    }
+  ]
+}

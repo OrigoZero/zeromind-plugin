@@ -1,0 +1,92 @@
+name: Platform matrix
+# The scripted path in each cloud agent platform's emulated machine and
+# network (matrix/profiles.json): nightly, after every CLI release, and by
+# hand. A run by hand or on a pull request that touches matrix/ can test the
+# CLI built from this checkout instead of the live line.
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  # A release is made by the Publish workflow, whose token starts no other
+  # workflow, so its completion is the release's signal.
+  workflow_run:
+    workflows: [Publish]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      cli:
+        description: "live (the newest release's zero-cli.tgz) or checkout (this commit, packed)"
+        default: live
+  pull_request:
+    paths: ["matrix/**", ".github/workflows/matrix.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  profiles:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "ids=$(node -p 'JSON.stringify(require("./matrix/profiles.json").profiles.map(p => p.id))')" >> "$GITHUB_OUTPUT"
+
+  profile:
+    needs: profiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.profiles.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: The engine is x86-64-v3
+        run: grep -q -w avx2 /proc/cpuinfo
+      - name: The CLI to install
+        id: cli
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ inputs.cli }}" = checkout ]; then
+            npm ci && npm run build && npm pack --ignore-scripts
+            echo "cli=$(ls "$PWD"/origozero-zeromind-*.tgz)" >> "$GITHUB_OUTPUT"
+          else
+            echo "cli=https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run ${{ matrix.id }}
+        run: node matrix/run-profile.mjs "${{ matrix.id }}" --out matrix-results --cli "${{ steps.cli.outputs.cli }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matrix-${{ matrix.id }}
+          path: matrix-results/${{ matrix.id }}
+          retention-days: 14
+
+  report:
+    needs: profile
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: matrix-*
+          path: matrix-results
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          issues=""
+          # Issues follow the live line only: a scheduled run or a release.
+          if [ "${{ github.event_name }}" = schedule ] || [ "${{ github.event_name }}" = workflow_run ]; then
+            issues="--issues --repo ${{ github.repository }} --run-url ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+          for d in matrix-results/matrix-*; do mv "$d" "matrix-results/${d#matrix-results/matrix-}"; done
+          node matrix/report.mjs matrix-results $issues | tee -a "$GITHUB_STEP_SUMMARY"
