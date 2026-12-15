@@ -230,7 +230,7 @@ function judge() {
   const failed = result.steps.find((s) => !s.ok);
   const order = (phase) =>
     (phase === "first" ? ["install"] : [])
-      .concat(["new", "run", "capture", "play", "capture-play", "close"])
+      .concat(["new", "run", "capture", "play", "capture-play", "input", "record", "status", "logs", "describe", "close"])
       .concat(profile.tmpfs?.limitMiB ? ["tmpfs-use"] : []);
   // A capture must show something: more than one colour, and no one colour over 99.9 % of it.
   for (const step of result.steps.filter((s) => s.ok && s.step.startsWith("capture"))) {

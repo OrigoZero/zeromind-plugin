@@ -22,6 +22,28 @@ zero publish -m "v1"        # save it; prints a play link and a claim link
 zero close                  # stop it
 ```
 
+## Play, watch and check the game
+
+An agent with no screen plays the game it made and shows it:
+
+```sh
+zero play                            # run the game (zero edit goes back to authoring)
+zero input key Space                 # press a key; --seconds 2 holds it
+zero input click 0.5 0.5             # click at a point, as fractions of the picture
+zero input action move 0,1 --seconds 1   # drive a control the game reads by name
+zero record -o clip.mp4 --seconds 5  # film it to an MP4 (at most 60 s)
+zero capture --describe              # what is on screen, as text: the camera, what it shows and where, the UI's text
+zero status                          # the engine, its world, play or edit, its frame rate
+zero logs -n 50 --level warn         # the engine's newest log lines
+zero preview --port 8080             # a page of the newest captures and clips, for a platform that previews a port
+```
+
+`zero input controls` lists the controls the game reads. `zero preview` serves
+the images and MP4s in the folder it runs in (`--dir` names another), newest
+first, and refreshes as new ones land; it runs until stopped, so start it in the
+background. `zero capture --describe` needs an engine whose library has
+`viewport.describe`; `zero engine install` updates an older one.
+
 The GitHub release carries the same build as npm (`npm install -g @origozero/zero`).
 Where the global prefix is not writable, add `--prefix ~/.local` and put
 `~/.local/bin` on `PATH`. Not signed in, `zero new` makes the world in ZeroMind as

@@ -4,7 +4,20 @@ type Caller = { callTool(name: string, args: Record<string, unknown>): Promise<T
 
 /** Dispatch once and follow the engine's queued or running execution handles. */
 export async function executeAndWait(client: Caller, code: string): Promise<ToolOutcome> {
-  let answer = await client.callTool("execute", { code });
+  return callAndWait(client, "execute", { code });
+}
+
+/**
+ * Call `tool` once and follow the handle it answers with while its work runs
+ * past the engine's inline window (an `execute`, or a `play` / `edit` whose
+ * scene rebuild is still going), to the outcome the work ends with.
+ */
+export async function callAndWait(
+  client: Caller,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<ToolOutcome> {
+  let answer = await client.callTool(tool, args);
   for (;;) {
     if (answer.isError) throw new Error(answer.text);
     let value = answer.structuredContent;

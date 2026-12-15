@@ -55,6 +55,12 @@ const run = async (): Promise<void> => {
       "capture",
       "publish",
       "guide",
+      "play",
+      "edit",
+      "input",
+      "record",
+      "logs",
+      "status",
     ].includes(command)
   ) {
     const { runRemoteCli } = await import("./cli-remote.js");
@@ -71,7 +77,12 @@ const run = async (): Promise<void> => {
     await runUploadCli(argv.slice(1));
     return;
   }
-  if (["link", "status", "unlink"].includes(command)) {
+  if (command === "preview") {
+    const { runPreviewCli } = await import("./cli-preview.js");
+    await runPreviewCli(argv.slice(1));
+    return;
+  }
+  if (["link", "unlink"].includes(command)) {
     const { runLinkCli } = await import("./cli-link.js");
     await runLinkCli(argv);
     return;
