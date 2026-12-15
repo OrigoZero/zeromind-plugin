@@ -89,6 +89,32 @@ export function failure(view: ExportView): string {
   return `The export failed (${view.error_class ?? "unknown"})${why}`;
 }
 
+/**
+ * A refusal of the export request in a sentence the agent can act on: a
+ * guest's world exports for the web only while it is shared by link (zero
+ * publish shares it), and guests' exports are bounded per day.
+ */
+export function refusal(error: Error): Error {
+  const json = error.message.indexOf("{");
+  if (json < 0) return error;
+  let body: { error?: { code?: string; message?: string; details?: { limit?: string } } };
+  try {
+    body = JSON.parse(error.message.slice(json));
+  } catch {
+    return error;
+  }
+  if (body.error?.code !== "GUEST_LIMIT") return error;
+  if (body.error.details?.limit === "visibility")
+    return new Error(
+      "This world belongs to this computer's guest (no account), and a guest's world exports for the web only while it is shared by link: run zero publish first, then zero export --web again. The export lasts as long as the share (zero login signs in to an account, whose worlds export with no such bound).",
+    );
+  if (body.error.details?.limit === "export_rate")
+    return new Error(
+      `${body.error.message ?? "Guests' worlds were exported too often recently"}. An export of a commit already exported is answered again at no cost: export the commit you have, or wait.`,
+    );
+  return new Error(body.error.message ?? error.message);
+}
+
 /** Ask for the world's web export and wait until it is ready, reporting its steps. */
 export async function awaitExport(
   bearer: string,
@@ -99,10 +125,15 @@ export async function awaitExport(
   now: () => number = Date.now,
 ): Promise<ExportView> {
   const cfg = { install_secret: bearer };
-  let view = await zmPost<ExportView>(cfg, `/v1/worlds/${world}/exports`, {
-    target: "web",
-    ...(commit ? { commit } : {}),
-  });
+  let view: ExportView;
+  try {
+    view = await zmPost<ExportView>(cfg, `/v1/worlds/${world}/exports`, {
+      target: "web",
+      ...(commit ? { commit } : {}),
+    });
+  } catch (error) {
+    throw refusal(error as Error);
+  }
   log(
     view.state === "ready"
       ? `This commit's web export is already made (${view.commit_id.slice(0, 12)}).`
@@ -222,6 +253,35 @@ export function publishAdvice(dir: string, batches: FolderFile[][]): string {
   return lines.join("\n");
 }
 
+/** Who asks for the export, and of which world. */
+export type ExportCaller = { bearer: string; world: string; guest: boolean };
+
+/**
+ * The caller of an export: the guest's session for the world of the engine
+ * `zero new` started here with no sign-in (the world is the guest's), else
+ * this CLI's signed-in agent for `world` or the world its engine in
+ * ZeroMind is connected to.
+ */
+export async function exportCaller(
+  world: string | undefined,
+  connectedWorld: () => Promise<string>,
+): Promise<ExportCaller> {
+  const { runningLocalEngine } = await import("./local-engine.js");
+  const local = runningLocalEngine();
+  if (local?.world && (world === undefined || world === local.world)) {
+    const { storedGuest } = await import("./guest.js");
+    const guest = storedGuest();
+    if (!guest)
+      throw new Error(
+        "This engine's world belongs to a guest this CLI no longer holds, so it cannot be exported from here.",
+      );
+    return { bearer: guest.session_token, world: local.world, guest: true };
+  }
+  const { cliBearer } = await import("./cli-agent.js");
+  const bearer = await cliBearer();
+  return { bearer, world: world ?? (await connectedWorld()), guest: false };
+}
+
 /** Run `zero export` with `args` after the command name. */
 export async function runExportCli(
   args: string[],
@@ -236,9 +296,7 @@ export async function runExportCli(
   const dir = resolve(options.dir);
   if (existsSync(dir) && (await readdir(dir)).length > 0)
     throw new Error(`${dir} is not empty: zero export writes into a new or empty folder`);
-  const { cliBearer } = await import("./cli-agent.js");
-  const bearer = await cliBearer();
-  const world = options.world ?? (await connectedWorld());
+  const { bearer, world, guest } = await exportCaller(options.world, connectedWorld);
   const view = await awaitExport(bearer, world, options.commit, log);
   const stage = await mkdtemp(join(tmpdir(), "zero-export-"));
   try {
@@ -270,4 +328,8 @@ export async function runExportCli(
     ) + "\n",
   );
   log(publishAdvice(dir, batches));
+  if (guest)
+    log(
+      "Made from this computer's guest world: the export stays downloadable while the world is shared by link; the folder you wrote is yours to host for as long as you like.",
+    );
 }

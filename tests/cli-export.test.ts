@@ -6,13 +6,19 @@ import { createHash } from "node:crypto";
 
 const zm = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
 const net = vi.hoisted(() => ({ request: vi.fn() }));
+const who = vi.hoisted(() => ({ local: vi.fn(), guest: vi.fn(), bearer: vi.fn() }));
 vi.mock("../src/zeromind-client.js", () => ({ zmPost: zm.post, zmGet: zm.get }));
 vi.mock("../src/network.js", () => ({ request: net.request }));
+vi.mock("../src/local-engine.js", () => ({ runningLocalEngine: who.local }));
+vi.mock("../src/guest.js", () => ({ storedGuest: who.guest }));
+vi.mock("../src/cli-agent.js", () => ({ cliBearer: who.bearer }));
 
 const {
   awaitExport,
   downloadExport,
+  exportCaller,
   failure,
+  refusal,
   folderFiles,
   parseExport,
   publishAdvice,
@@ -39,6 +45,9 @@ beforeEach(() => {
   zm.post.mockReset();
   zm.get.mockReset();
   net.request.mockReset();
+  who.local.mockReset();
+  who.guest.mockReset();
+  who.bearer.mockReset();
 });
 
 describe("parseExport", () => {
@@ -158,5 +167,79 @@ describe("publishBatches", () => {
     expect(advice).toContain("2 publishes");
     expect(advice).toContain("no special headers");
     expect(publishAdvice(dir, [files.slice(0, 1)])).not.toContain("publishes");
+  });
+});
+
+describe("exportCaller", () => {
+  it("asks as this computer's guest for the world of the engine zero new started with no sign-in", async () => {
+    who.local.mockReturnValue({ port: 1, world: WORLD });
+    who.guest.mockReturnValue({ session_token: "ses_guest" });
+    const connected = vi.fn();
+    expect(await exportCaller(undefined, connected)).toEqual({
+      bearer: "ses_guest",
+      world: WORLD,
+      guest: true,
+    });
+    expect(await exportCaller(WORLD, connected)).toEqual({
+      bearer: "ses_guest",
+      world: WORLD,
+      guest: true,
+    });
+    expect(who.bearer).not.toHaveBeenCalled();
+    expect(connected).not.toHaveBeenCalled();
+    who.guest.mockReturnValue(undefined);
+    await expect(exportCaller(undefined, connected)).rejects.toThrow("no longer holds");
+  });
+  it("asks as the signed-in agent for any other world", async () => {
+    who.local.mockReturnValue(undefined);
+    who.bearer.mockResolvedValue("ins_x");
+    expect(await exportCaller(undefined, async () => WORLD)).toEqual({
+      bearer: "ins_x",
+      world: WORLD,
+      guest: false,
+    });
+    who.local.mockReturnValue({ port: 1, world: WORLD });
+    const other = "6e0457e2-2d0e-40eb-b80c-db1fb3eb375e";
+    expect(await exportCaller(other, async () => WORLD)).toEqual({
+      bearer: "ins_x",
+      world: other,
+      guest: false,
+    });
+  });
+});
+
+describe("refusal", () => {
+  const refused = (limit: string, message = "refused") =>
+    new Error(
+      `POST /v1/worlds/x/exports failed: 403 ${JSON.stringify({ error: { code: "GUEST_LIMIT", message, details: { limit, max: 0, used: 0 } } })}`,
+    );
+  it("tells a guest to share the world by link before it exports", () => {
+    expect(refusal(refused("visibility")).message).toContain("run zero publish first");
+  });
+  it("names the export rate and what costs nothing", () => {
+    const m = refusal(
+      refused(
+        "export_rate",
+        "guests' worlds were exported too often recently (at most 10 in this window)",
+      ),
+    ).message;
+    expect(m).toContain("at most 10");
+    expect(m).toContain("already exported");
+  });
+  it("leaves any other failure as it was", () => {
+    const plain = new Error("GET /x failed: 500 oops");
+    expect(refusal(plain)).toBe(plain);
+  });
+  it("asks for the export as the guest and says what to do when it is refused", async () => {
+    zm.post.mockRejectedValue(refused("visibility"));
+    await expect(
+      awaitExport(
+        "ses_guest",
+        WORLD,
+        undefined,
+        () => {},
+        async () => {},
+      ),
+    ).rejects.toThrow("run zero publish first");
   });
 });
