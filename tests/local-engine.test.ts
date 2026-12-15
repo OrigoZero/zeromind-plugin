@@ -231,15 +231,75 @@ process.stdin.resume();
 `,
   );
   chmodSync(engine, 0o755);
-  const options = { name: "Mine", binary: engine, softwareRendering: true, width: 64, height: 36, waitMs: 20_000 };
+  const options = {
+    name: "Mine",
+    binary: engine,
+    softwareRendering: true,
+    width: 64,
+    height: 36,
+    worldStart: "empty",
+    waitMs: 20_000,
+  };
   const started = await local.startLocalEngine(options, process.env, () => {});
   try {
     expect(local.runningLocalEngine()?.port).toBe(started.port);
     const answer = await new local.LocalEngineClient(started).callTool("execute", { code: "x" });
     expect(answer.structuredContent).toMatchObject({ result: expect.arrayContaining(["--subclient", "--offline", "--software-rendering"]) });
+    // The offline session starts as the start it names.
+    const args = (answer.structuredContent as { result: string[] }).result;
+    expect(args[args.indexOf("--world-start") + 1]).toBe("empty");
     await expect(local.startLocalEngine(options, process.env, () => {})).rejects.toThrow("already runs");
   } finally {
     expect((await local.stopLocalEngine())?.pid).toBe(started.pid);
   }
   expect(local.runningLocalEngine()).toBeUndefined();
+}, 30_000);
+
+it("draws the first frame before zero new returns, asking again while the scene is not in", async () => {
+  const { drawFirstFrame } = await import("../src/cli-first-run.js");
+  let refusals = 2;
+  const answers = {
+    capture: () => (refusals-- > 0 ? undefined : { type: "image", data: "aGk=", mime_type: "image/jpeg", cells: [] }),
+  };
+  const seen: string[] = [];
+  const server: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const call = JSON.parse(body) as { id: number; params: { name: string; arguments: Record<string, unknown> } };
+      seen.push(JSON.stringify(call.params.arguments));
+      const value = answers.capture();
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify(
+          value
+            ? { jsonrpc: "2.0", id: call.id, result: { _meta: { zeroContent: value }, content: [] } }
+            : { jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "no camera draws the viewport" }], isError: true } },
+        ),
+      );
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const engine: LocalEngine = {
+    name: "Mine",
+    pid: process.pid,
+    keeper: process.pid,
+    port,
+    token: "t",
+    softwareRendering: true,
+    log: "log",
+    startedAt: "",
+  };
+  const lines: string[] = [];
+  try {
+    expect(await drawFirstFrame(engine, (l) => lines.push(l), 20_000)).toBe(true);
+    expect(seen).toEqual(["{}", "{}", "{}"]);
+    // A frame never drawn within the wait is left to the first capture.
+    refusals = 1_000;
+    expect(await drawFirstFrame(engine, (l) => lines.push(l), 1_500)).toBe(false);
+    expect(lines.at(-1)).toContain("no camera draws the viewport");
+  } finally {
+    server.close();
+  }
 }, 30_000);
