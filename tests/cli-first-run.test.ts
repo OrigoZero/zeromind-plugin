@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ToolOutcome } from "../src/mcp-client.js";
 import {
   parseNew,
+  publishGuestWorld,
   publishWorld,
   readGuide,
   runLuau,
@@ -247,4 +248,73 @@ it("takes Luau that starts with a comment, and widths from 1", () => {
   expect(() => runSource(["--jsn"])).toThrow("Unexpected argument: --jsn");
   expect(() => parseNew(["a", "--width", "0"])).toThrow("from 1");
   expect(parseNew(["a", "--idle-minutes", "0"]).idleMinutes).toBe(0);
+});
+
+it("publishes a guest's world: pushes, shares it by link and names the play and claim links", async () => {
+  const { createServer } = await import("node:http");
+  const { saveState } = await import("../src/cli-state.js");
+  dir = mkdtempSync(join(tmpdir(), "zm-guest-publish-"));
+  process.env.ZEROMIND_CONFIG_DIR = dir;
+  let shares = 0;
+  const server = createServer((req, res) => {
+    res.writeHead(req.url === "/v1/worlds/w-g/share" && shares++ === 0 ? 200 : 403, {
+      "content-type": "application/json",
+    });
+    res.end(
+      JSON.stringify(
+        shares === 1
+          ? {
+              play_url: "https://zm/play/w-g",
+              claim_url: "https://zm/claim/gcl_1",
+              expires_at: "2027-01-14T00:00:00Z",
+              visibility: "unlisted",
+            }
+          : { error: { message: "a guest's worlds stay private", details: { limit: "visibility" } } },
+      ),
+    );
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  process.env.ZEROMIND_ISSUER = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    saveState("guest.json", {
+      issuer: process.env.ZEROMIND_ISSUER,
+      user_id: "g",
+      session_token: "ses_g",
+      expires_at: "2027-01-14T00:00:00Z",
+    });
+    const shell: string[] = [];
+    const run = async (command: string) => {
+      shell.push(command);
+      return { stdout: "ok\n", stderr: "", exitCode: 0 };
+    };
+    const lines: string[] = [];
+    const shared = await publishGuestWorld("w-g", { message: "v1", keepDraft: false }, run, (l) => lines.push(l));
+    expect(shell).toEqual(["zm add . && zm status", "zm commit -m 'v1'", "zm push"]);
+    expect(shared).toMatchObject({
+      world: "w-g",
+      play_url: "https://zm/play/w-g",
+      claim_url: "https://zm/claim/gcl_1",
+      visibility: "unlisted",
+    });
+    expect(lines.join("\n")).toMatch(/Give the person both links/);
+    // Refused: the world is pushed, and the answer says why it is not shared.
+    const refused = await publishGuestWorld("w-g", { message: "v2", keepDraft: false }, run, () => {});
+    expect(refused).toMatchObject({ world: "w-g", pushed: true, shared: false });
+    expect(String(refused.note)).toMatch(/stay private/);
+  } finally {
+    server.close();
+    delete process.env.ZEROMIND_CONFIG_DIR;
+    delete process.env.ZEROMIND_ISSUER;
+  }
+});
+
+it("waits through every way the engine says its live connection is coming back", async () => {
+  const { reconnecting } = await import("../src/cli-first-run.js");
+  expect(reconnecting("world.add_all: not connected to the live backend yet")).toBe(true);
+  expect(
+    reconnecting(
+      "world: stage_open failed: stage_open: SDK error: stage_open: live connection dropped: None (SDK pump stopped: SDK pump exited cleanly) before the callback could fire",
+    ),
+  ).toBe(true);
+  expect(reconnecting("rejected: behind")).toBe(false);
 });
