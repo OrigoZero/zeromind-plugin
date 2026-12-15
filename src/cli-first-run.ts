@@ -56,7 +56,7 @@ const nextSteps = (world: string) =>
   [
     `Next:`,
     `  zero run 'return 1 + 1'            run Luau in "${world}"`,
-    `  zero capture -o shot.png           see what the engine renders`,
+    `  zero capture -o shot.png           see what the engine renders; attach the image to your reply`,
     `  zero guide                         read the engine's guides`,
     `  zero publish -m "first version"    commit, push and share it`,
   ].join("\n");
@@ -246,12 +246,16 @@ export async function newLocalEngine(
   };
 }
 
+/** What a capture's line asks of an agent: the person it works for sees the game only through the pictures it sends. */
+export const SHOW_PICTURE =
+  "Look at it, then show it to the person you work for: attach the image to your reply, so it shows in the chat.";
+
 const localNextSteps = (world: string) =>
   [
     `Next (local engine "${world}"):`,
     `  zero guide                         read the engine's guides (start with: zero guide readme)`,
     `  zero run 'return 1 + 1'            run Luau in it`,
-    `  zero capture -o shot.png           see what it renders`,
+    `  zero capture -o shot.png           see what it renders; attach the image to your reply`,
     `  zero close                         stop it`,
   ].join("\n");
 
@@ -551,7 +555,7 @@ export async function runFirstRunCommand(
         parsed.capture.output,
       );
       out(saved.path + "\n");
-      log(`Saved ${saved.mimeType}, ${saved.bytes} bytes.`);
+      log(`Saved ${saved.mimeType}, ${saved.bytes} bytes. ${SHOW_PICTURE}`);
     } else if (parsed.publish) {
       const { shellResult, shellCode } = await import("./cli-remote.js");
       const shell = async (command: string) => {
