@@ -307,3 +307,14 @@ it("publishes a guest's world: pushes, shares it by link and names the play and 
     delete process.env.ZEROMIND_ISSUER;
   }
 });
+
+it("waits through every way the engine says its live connection is coming back", async () => {
+  const { reconnecting } = await import("../src/cli-first-run.js");
+  expect(reconnecting("world.add_all: not connected to the live backend yet")).toBe(true);
+  expect(
+    reconnecting(
+      "world: stage_open failed: stage_open: SDK error: stage_open: live connection dropped: None (SDK pump stopped: SDK pump exited cleanly) before the callback could fire",
+    ),
+  ).toBe(true);
+  expect(reconnecting("rejected: behind")).toBe(false);
+});
