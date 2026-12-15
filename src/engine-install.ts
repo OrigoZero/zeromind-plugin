@@ -240,7 +240,12 @@ export function containedPath(root: string, name: string): string {
   return full;
 }
 
-async function unzip(archive: string, destination: string): Promise<string[]> {
+/** Extract `archive` into `destination`, refusing paths that leave it and archives past the limits. */
+export async function unzip(
+  archive: string,
+  destination: string,
+  what = "Engine archive",
+): Promise<string[]> {
   const zip = await new Promise<ZipFile>((resolveZip, reject) =>
     openZip(archive, { lazyEntries: true }, (error, file) =>
       error ? reject(error) : resolveZip(file!),
@@ -267,7 +272,7 @@ async function unzip(archive: string, destination: string): Promise<string[]> {
     zip.on("entry", (entry: Entry) => {
       void (async () => {
         if (++entries > 20000 || (expanded += entry.uncompressedSize) > MAX_EXPANDED)
-          throw new Error("Engine archive exceeds extraction limits");
+          throw new Error(`${what} exceeds extraction limits`);
         const path = containedPath(destination, entry.fileName.replace(/\/$/, ""));
         const mode = (entry.externalFileAttributes >>> 16) & 0xffff;
         if (entry.fileName.endsWith("/")) {
