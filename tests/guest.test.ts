@@ -118,6 +118,8 @@ describe("guest", () => {
     const { guest } = await guestSession((l) => lines.push(l));
     expect(guest.session_token).toBe("ses_g");
     expect(bodies).toHaveLength(2);
+    // Both ask for a guest with no credits: the agent builds with its own model.
+    for (const b of bodies) expect(JSON.parse(b).credits).toBe(false);
     expect(lines.join("\n")).toMatch(/proving/);
   });
 

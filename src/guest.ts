@@ -103,7 +103,9 @@ export function leadingZeroBits(digest: Uint8Array): number {
 }
 
 async function mint(log: (line: string) => void): Promise<Guest> {
-  let body: Record<string, unknown> = {};
+  // The agent behind this CLI builds with its own model: its guest takes no
+  // credits, so it runs no paid service and no DotBot turn of ours.
+  let body: Record<string, unknown> = { credits: false };
   for (let attempt = 0; attempt < 2; attempt++) {
     const response = await call("/v1/auth/guest", {
       method: "POST",
@@ -143,7 +145,7 @@ async function mint(log: (line: string) => void): Promise<Guest> {
       // ZeroMind takes one more with a proof of work.
       log("Many guests started from this network lately; proving this one is wanted (a few seconds).");
       const stamp = Math.floor(Date.now() / 1000);
-      body = { proof: { stamp, nonce: solveMintProof(proof.bits, stamp) } };
+      body = { ...body, proof: { stamp, nonce: solveMintProof(proof.bits, stamp) } };
       continue;
     }
     throw new GuestRefused(
