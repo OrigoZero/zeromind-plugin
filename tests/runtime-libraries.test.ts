@@ -48,3 +48,13 @@ it("keeps the renderer remedy for a failure that is not the loader's", () => {
     "CPU rendering requires a software graphics driver",
   );
 });
+
+it("names the package of the release: libasound2 before the 64-bit time move, libasound2t64 after (#97)", () => {
+  const LOADER = "native: error while loading shared libraries: libasound.so.2: cannot open shared object file";
+  expect(describeRendererCheckFailure(LOADER, 'ID=ubuntu\nVERSION_ID="22.04"\n')).toContain(
+    "sudo apt-get install libasound2\n",
+  );
+  expect(describeRendererCheckFailure(LOADER, 'ID=debian\nVERSION_ID="13"\n')).toContain(
+    "sudo apt-get install libasound2t64",
+  );
+});

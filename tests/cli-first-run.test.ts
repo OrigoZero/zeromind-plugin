@@ -153,6 +153,8 @@ const services = (over: Partial<DoctorServices> = {}): DoctorServices => ({
   platform: "linux",
   arch: "x64",
   env: {},
+  cLibrary: { glibc: "2.39" },
+  osRelease: 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\n',
   feed: async () => ({ ok: true, status: 200, latest: "0.0.9" }),
   agent: async () => ({ username: "tester" }),
   installed: async () => ({ binary: "/e/native", version: "0.0.9" }),
@@ -195,6 +197,17 @@ it("doctor passes a ready machine and names the fix for each failure", async () 
   expect(service.status).toBe("fail");
   expect(service.detail).toMatch(/the proxy proxy:3128 refused \S+ \(HTTP 403\)/);
   expect(service.fix).toMatch(/allow \S+/);
+  // A C library older than the engine's is named before any engine step (#97).
+  const jammy = await doctorChecks(
+    services({ cLibrary: { glibc: "2.35" }, osRelease: 'PRETTY_NAME="Ubuntu 22.04.5 LTS"\nID=ubuntu\n' }),
+  );
+  const clib = jammy.find((c) => c.name === "c library")!;
+  expect(clib.status).toBe("fail");
+  expect(clib.detail).toContain("needs glibc 2.39 or newer; this system (Ubuntu 22.04.5 LTS) has glibc 2.35");
+  expect(clib.fix).toContain("Ubuntu 24.04, Debian 13");
+  expect(jammy.find((c) => c.name === "service")?.status).toBe("ok");
+  expect(jammy.some((c) => c.name === "engine" || c.name === "libraries")).toBe(false);
+  expect((await doctorChecks(services())).find((c) => c.name === "c library")?.status).toBe("ok");
   const loggedOut = await doctorChecks(services({ agent: async () => ({ error: "not signed in" }) }));
   expect(loggedOut.find((c) => c.name === "login")?.fix).toContain("zero login");
   const library = await doctorChecks(

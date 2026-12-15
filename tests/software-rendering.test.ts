@@ -36,6 +36,17 @@ it("selects fixed signed-repository package commands and noninteractive privileg
     program: "sudo",
     args: ["-n", "apt-get", "update"],
   });
+  // Package names follow the release: the t64 names arrived with Ubuntu 24.04 and Debian 13 (#97).
+  const names = (release: string) => softwareDriverCommands(release, true)[1].args;
+  for (const older of ['ID=ubuntu\nVERSION_ID="22.04"', 'ID=debian\nVERSION_ID="12"']) {
+    expect(names(older)).toContain("libssl3");
+    expect(names(older)).toContain("libasound2");
+    expect(names(older)).not.toContain("libssl3t64");
+  }
+  for (const newer of ['ID=ubuntu\nVERSION_ID="24.04"', 'ID=debian\nVERSION_ID="13"', "ID=debian"]) {
+    expect(names(newer)).toContain("libssl3t64");
+    expect(names(newer)).toContain("libasound2t64");
+  }
   expect(() => softwareDriverCommands("ID=$(arbitrary-command)", true)).toThrow(
     "supports Debian/Ubuntu",
   );

@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { installUserCpuDriver } from "./cpu-driver.js";
+import { debianUsesT64 } from "./runtime-libraries.js";
 import {
   checkHeadlessRenderer,
   engineEnvironment,
@@ -25,6 +26,7 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
     );
   const command = (args: string[]): Command =>
     root ? { program: "apt-get", args } : { program: "sudo", args: ["-n", "apt-get", ...args] };
+  const suffix = debianUsesT64(release) ? "t64" : "";
   return [
     command(["update"]),
     command([
@@ -34,10 +36,10 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
       "ca-certificates",
       "libstdc++6",
       "libgcc-s1",
-      "libssl3t64",
+      `libssl3${suffix}`,
       "libudev1",
       "libdbus-1-3",
-      "libasound2t64",
+      `libasound2${suffix}`,
       "libvulkan1",
       "mesa-vulkan-drivers",
     ]),
@@ -62,7 +64,10 @@ async function run(command: Command, log: (line: string) => void): Promise<void>
         ? resolve()
         : reject(
             new Error(
-              `CPU-driver setup stopped (${code ?? signal}). Run with root access or noninteractive sudo, then retry zero engine install --software-rendering.`,
+              `CPU-driver setup stopped: ${[command.program, ...command.args].join(" ")} ended with ${code ?? signal}; its output is above.` +
+                (command.program === "sudo"
+                  ? " sudo -n runs only where sudo asks no password; with root access, retry zero engine install --software-rendering."
+                  : ""),
             ),
           ),
     );
