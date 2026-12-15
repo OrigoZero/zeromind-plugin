@@ -13,6 +13,10 @@ const run = async (): Promise<void> => {
     process.stdout.write(VERSION + "\n");
     return;
   }
+  // A home folder held in memory keeps neither the engine nor the games: they go to a disk.
+  const { useDurableDataRoot } = await import("./durable-dirs.js");
+  const { cacheDir, defaultDataDir } = await import("./config.js");
+  useDurableDataRoot(defaultDataDir(), cacheDir(), (line) => process.stderr.write(line + "\n"));
   if (command === "engine") {
     const { runEngineCli } = await import("./engine-install.js");
     await runEngineCli(argv.slice(1));

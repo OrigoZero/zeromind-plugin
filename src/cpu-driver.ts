@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { cacheDir } from "./config.js";
+import { dataDir } from "./config.js";
 import { request } from "./network.js";
 
 /**
@@ -22,7 +22,7 @@ import { request } from "./network.js";
  */
 
 /** Where the user-space driver lives. */
-export const cpuDriverRoot = () => join(cacheDir(), "cpu-driver");
+export const cpuDriverRoot = () => join(dataDir(), "cpu-driver");
 
 /** The ICD manifest of the user-space driver. */
 export const cpuDriverManifest = () => join(cpuDriverRoot(), "lvp_icd.json");

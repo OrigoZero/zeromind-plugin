@@ -29,8 +29,10 @@ export const cacheDir = (): string => {
  * own data root (the engine keeps its library and caches there too), or
  * `ZERO_DATA_DIR`.
  */
-export const dataDir = (): string => {
-  if (process.env.ZERO_DATA_DIR) return process.env.ZERO_DATA_DIR;
+export const dataDir = (): string => process.env.ZERO_DATA_DIR || defaultDataDir();
+
+/** The data directory this platform names, before `ZERO_DATA_DIR`. */
+export const defaultDataDir = (): string => {
   if (process.platform === "win32") {
     const appdata = process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
     return join(appdata, "OrigoZero", "Zero", "data");
