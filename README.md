@@ -14,21 +14,28 @@ sign-in and no one to approve anything:
 
 ```sh
 npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
-zero new "My Game"          # installs the engine and starts it on this computer, headless and offline
+zero new "My Game"          # makes the world as a guest and starts the engine on it, headless
 zero guide readme           # how to build in it
 zero run 'return 1 + 1'     # run Luau in it (a file: zero run game.luau)
 zero capture -o shot.png    # save what it renders
+zero publish -m "v1"        # save it; prints a play link and a claim link
 zero close                  # stop it
 ```
 
 The GitHub release carries the same build as npm (`npm install -g @origozero/zero`).
 Where the global prefix is not writable, add `--prefix ~/.local` and put
-`~/.local/bin` on `PATH`. Not signed in, `zero new` starts this local engine;
-`zero new --offline` starts it when signed in too. It renders on the CPU where no
-GPU renderer works (Mesa lavapipe on Linux, set up for the user without root when
-needed), and its first frames there take a minute. `zero run`, `zero capture` and
-`zero guide` reach it while it runs, and `zero engines` lists it. Its world stays
-on this computer: publishing needs an account.
+`~/.local/bin` on `PATH`. Not signed in, `zero new` makes the world in ZeroMind as
+this computer's guest (an identity with no account, kept in `guest.json` beside the
+CLI's state and reused while it lives) and starts the engine on this computer, live
+in that world. `zero publish` then saves the world and prints two links: a play
+link anyone can open, on a phone too, with no account, and a claim link that keeps
+the world in a ZeroMind account. Where ZeroMind cannot be reached, or makes no
+world for the guest, `zero new` starts the engine with no world instead (as
+`zero new --offline` does when signed in too), and nothing is published from it.
+The engine renders on the CPU where no GPU renderer works (Mesa lavapipe on Linux,
+set up for the user without root when needed), and its first frames there take a
+minute. `zero run`, `zero capture` and `zero guide` reach it while it runs, and
+`zero engines` lists it.
 
 ## First run with an account
 
@@ -382,9 +389,10 @@ proxy refuses is named with what to allow; on a glibc older than the engine's
 (2.39) it says so before downloading anything. `zero capture` reminds an agent to attach the
 picture to its reply, so the person it works for sees the game. Where the home folder is
 held in memory (a tmpfs), the engine, its library and the games are kept on a disk instead,
-said once (`ZERO_DATA_DIR` chooses the folder). With no account, `zero new` starts an
-engine on this computer offline, which `zero run`, `zero capture` and `zero guide`
-reach. With an account, it takes a
+said once (`ZERO_DATA_DIR` chooses the folder). With no account, `zero new` makes the
+world as a guest and starts an engine on this computer live in it, which `zero run`, `zero capture`,
+`zero guide` and `zero publish` (a play link and a claim link) reach; with ZeroMind out of reach it
+starts the engine offline. With an account, it takes a
 machine from install to a running engine on a new world in three commands
 (`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
 `zero guide` and `zero doctor` after it, a default context, engines in the data
