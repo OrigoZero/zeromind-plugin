@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const BIN = join(process.cwd(), "dist", "index.js");
@@ -13,9 +15,15 @@ describe("zeromind CLI", () => {
     // plainly, so the word itself is not what is banned.
     expect(help).not.toMatch(/stdio|local server|spawn/i);
 
-    const env = { ...process.env, ZEROMIND_CONFIG_DIR: join(process.cwd(), "tests", "no-such-dir") };
-    const status = execFileSync("node", [BIN, "status"], { encoding: "utf8", env });
-    expect(status).toContain("not linked");
+    // A config folder of its own: `status` keeps this installation's identity there.
+    const config = mkdtempSync(join(tmpdir(), "zeromind-smoke-"));
+    try {
+      const env = { ...process.env, ZEROMIND_CONFIG_DIR: config };
+      const status = execFileSync("node", [BIN, "status"], { encoding: "utf8", env });
+      expect(status).toContain("not linked");
+    } finally {
+      rmSync(config, { recursive: true, force: true });
+    }
   });
 
   it("names every command it dispatches", () => {

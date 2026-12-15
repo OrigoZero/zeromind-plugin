@@ -135,7 +135,7 @@ export function assertNoLocalEngine(): void {
 }
 
 /** The last lines of the local engine's log. */
-async function logTail(path: string, lines = 15): Promise<string> {
+export async function logTail(path: string, lines = 15): Promise<string> {
   try {
     return (await readFile(path, "utf8")).trimEnd().split("\n").slice(-lines).join("\n");
   } catch {
@@ -364,6 +364,24 @@ export class LocalEngineClient {
     if (!response.ok || body.error)
       return { text: body.error?.message ?? `HTTP ${response.status}`, isError: true };
     return localOutcome(body.result ?? {});
+  }
+
+  /**
+   * Read one of the engine's own routes (`/engine/status`, `/engine/logs`),
+   * which its HTTP thread answers without waiting for a frame, so a busy or
+   * stopped frame loop still answers. Answers `undefined` when the engine does
+   * not answer within `timeoutMs`.
+   */
+  async route(path: string, timeoutMs = 5_000): Promise<{ status: number; text: string } | undefined> {
+    try {
+      const response = await fetch(`http://127.0.0.1:${this.engine.port}${path}`, {
+        headers: { authorization: `Bearer ${this.engine.token}`, "x-zero-client": LOCAL_CLIENT_ID },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return { status: response.status, text: await response.text() };
+    } catch {
+      return undefined;
+    }
   }
 
   async close(): Promise<void> {}
