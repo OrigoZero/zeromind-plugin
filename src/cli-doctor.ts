@@ -18,7 +18,7 @@ export type DoctorServices = {
   arch: string;
   env: NodeJS.ProcessEnv;
   /** This machine's C library (Linux), and its `/etc/os-release`. */
-  cLibrary: { glibc: string | undefined };
+  cLibrary: import("./c-library.js").CLibrary;
   osRelease: string;
   /** The release feed of this platform, fetched. */
   feed: (url: string) => Promise<{ ok: boolean; status: number; latest?: string }>;
@@ -73,13 +73,7 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
     const { cLibraryProblem, LINUX_ENGINE_GLIBC } = await import("./c-library.js");
     const problem = cLibraryProblem(services.cLibrary, services.osRelease);
     if (problem) {
-      const [detail, ...fix] = problem.split(/(?<=\.) /);
-      add({
-        name: "c library",
-        status: "fail",
-        detail: detail.replace(/\.$/, ""),
-        fix: fix.join(" "),
-      });
+      add({ name: "c library", status: "fail", detail: problem.detail, fix: problem.fix });
       engineRuns = false;
     } else
       add({

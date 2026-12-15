@@ -100,6 +100,24 @@ export function linuxFamily(release: string): LinuxFamily | undefined {
   return undefined;
 }
 
+/**
+ * Whether a Debian-family release names its libraries after the 64-bit time
+ * move (`libssl3t64`, `libasound2t64`): Ubuntu 24.04 and Debian 13 onward.
+ * An unversioned release (Debian testing, sid) and a derivative that states
+ * only its own version (Mint, Pop) take the newer names; the releases the
+ * engine runs on (glibc 2.39 or newer) all use them.
+ */
+export function debianUsesT64(release: string): boolean {
+  const id = /^ID=["']?([^"'\n]*)/m.exec(release)?.[1];
+  const version = Number(/^VERSION_ID=["']?([0-9.]+)/m.exec(release)?.[1] ?? NaN);
+  return !((id === "ubuntu" && version < 24.04) || (id === "debian" && version < 13));
+}
+
+/** The Debian package `name` names on `release`: the `t64` name before the 64-bit time move drops its suffix. */
+export function debianPackage(name: string, release: string): string {
+  return debianUsesT64(release) ? name : name.replace(/t64$/, "");
+}
+
 /** This machine's `/etc/os-release`, or an empty text where it has none. */
 export function readOsRelease(): string {
   try {
@@ -122,7 +140,7 @@ export function describeMissingLibrary(library: string, release: string = readOs
   if (!packages)
     return `${lead}\nInstall the package of your distribution that provides ${library}.`;
   if (family) {
-    const pkg = packages[family];
+    const pkg = family === "debian" ? debianPackage(packages[family], release) : packages[family];
     const extra =
       family === "debian"
         ? "\nOr run zero engine install --software-rendering, which installs every library the engine needs, and a CPU renderer, on Debian and Ubuntu."

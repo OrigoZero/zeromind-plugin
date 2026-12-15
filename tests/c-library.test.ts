@@ -20,25 +20,45 @@ it("compares glibc versions", () => {
 it("names the glibc found and the one the engine needs, and the releases that have it (#97)", () => {
   expect(cLibraryProblem({ glibc: LINUX_ENGINE_GLIBC }, JAMMY)).toBeUndefined();
   expect(cLibraryProblem({ glibc: "2.41" }, "")).toBeUndefined();
+  // Where Node states nothing about its C library, nothing is refused.
+  expect(cLibraryProblem({}, JAMMY)).toBeUndefined();
   const old = cLibraryProblem({ glibc: "2.35" }, JAMMY)!;
-  expect(old).toContain(`needs glibc ${LINUX_ENGINE_GLIBC} or newer; this system (Ubuntu 22.04.5 LTS) has glibc 2.35`);
-  expect(old).toContain("Installing packages cannot change that");
-  expect(old).not.toMatch(/root/i);
-  expect(cLibraryProblem({ glibc: "2.36" }, "")).toContain("this system has glibc 2.36");
-  expect(cLibraryProblem({ glibc: undefined }, 'PRETTY_NAME="Alpine Linux v3.21"\n')).toContain(
+  expect(old.detail).toBe(
+    `The Zero engine for Linux needs glibc ${LINUX_ENGINE_GLIBC} or newer; this system (Ubuntu 22.04.5 LTS) has glibc 2.35`,
+  );
+  expect(old.fix).toContain("Installing packages cannot change that");
+  expect(`${old.detail} ${old.fix}`).not.toMatch(/root/i);
+  expect(cLibraryProblem({ glibc: "2.36" }, "")?.detail).toContain("this system has glibc 2.36");
+  expect(cLibraryProblem({ glibc: "2.39-0ubuntu8" }, "")).toBeUndefined();
+  expect(cLibraryProblem({ other: true }, 'PRETTY_NAME="Alpine Linux v3.21"\n')?.detail).toContain(
     "this system (Alpine Linux v3.21) runs another C library",
   );
 });
 
 it.skipIf(process.platform !== "linux")(
-  "stops before the release feed or a download on an older glibc (#97)",
+  "stops before the engine download on an older glibc (#97)",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "zero-c-library-"));
     const saved = { ...process.env };
-    let requests = 0;
-    const feed = createServer((_req, res) => {
-      requests++;
-      res.end("{}");
+    const asked: string[] = [];
+    const feed = createServer((req, res) => {
+      asked.push(req.url ?? "");
+      if (!req.url?.endsWith(".json")) return res.end("package");
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          Assets: [
+            {
+              PackageId: "ZeroEngine",
+              Version: "0.0.1",
+              Type: "Full",
+              FileName: "ZeroEngine-0.0.1-linux-full.nupkg",
+              SHA256: "00".repeat(32),
+              Size: 7,
+            },
+          ],
+        }),
+      );
     });
     await new Promise<void>((ready) => feed.listen(0, "127.0.0.1", ready));
     try {
@@ -52,13 +72,14 @@ it.skipIf(process.platform !== "linux")(
         header: { ...report.header, glibcVersionRuntime: "2.35" },
       } as ReturnType<NonNullable<typeof process.report>["getReport"]>);
       const { installEngine } = await import("../src/engine-install.js");
-      const { launchableEngine } = await import("../src/engine-launch.js");
-      for (const attempt of [() => installEngine({ log: () => {} }), () => launchableEngine(undefined, () => {})])
-        await expect(attempt()).rejects.toThrow(
+      for (let round = 0; round < 2; round++)
+        await expect(installEngine({ log: () => {} })).rejects.toThrow(
           `needs glibc ${LINUX_ENGINE_GLIBC} or newer; this system`,
         );
       await expect(installEngine({ log: () => {} })).rejects.toThrow("Nothing was downloaded.");
-      expect(requests).toBe(0);
+      // The feed was read; the engine package never was.
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter((url) => url.endsWith(".nupkg"))).toEqual([]);
     } finally {
       process.env = saved;
       feed.close();

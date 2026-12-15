@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { installUserCpuDriver } from "./cpu-driver.js";
+import { debianUsesT64 } from "./runtime-libraries.js";
 import {
   checkHeadlessRenderer,
   engineEnvironment,
@@ -25,12 +26,7 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
     );
   const command = (args: string[]): Command =>
     root ? { program: "apt-get", args } : { program: "sudo", args: ["-n", "apt-get", ...args] };
-  // Ubuntu 24.04 and Debian 13 renamed the libraries the 64-bit time move
-  // rebuilt (libssl3t64, libasound2t64); the releases before them keep the old names.
-  const version = Number(/^VERSION_ID=["']?([0-9.]+)/m.exec(release)?.[1] ?? NaN);
-  const id = values.get("ID");
-  const t64 = !((id === "ubuntu" && version < 24.04) || (id === "debian" && version < 13));
-  const suffix = t64 ? "t64" : "";
+  const suffix = debianUsesT64(release) ? "t64" : "";
   return [
     command(["update"]),
     command([
@@ -68,7 +64,10 @@ async function run(command: Command, log: (line: string) => void): Promise<void>
         ? resolve()
         : reject(
             new Error(
-              `CPU-driver setup stopped: ${[command.program, ...command.args].join(" ")} ended with ${code ?? signal}; its output is above.`,
+              `CPU-driver setup stopped: ${[command.program, ...command.args].join(" ")} ended with ${code ?? signal}; its output is above.` +
+                (command.program === "sudo"
+                  ? " sudo -n runs only where sudo asks no password; with root access, retry zero engine install --software-rendering."
+                  : ""),
             ),
           ),
     );

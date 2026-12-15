@@ -345,8 +345,6 @@ export async function installEngine(
 ): Promise<EngineInstall> {
   const log = options.log ?? ((s) => process.stderr.write(s + "\n"));
   const channel = platformChannel(options.platform, options.arch);
-  // An engine for this machine that its C library cannot start is not downloaded.
-  if (options.platform === undefined) assertEngineRunsHere();
   const root = engineRoot();
   await mkdir(root, { recursive: true });
   const releaseLock = await lock(root, { stale: 120000, update: 10000 });
@@ -399,6 +397,8 @@ export async function installEngine(
       await pruneEngines(root, recovered, log);
       return recovered;
     }
+    // An engine for this machine that its C library cannot start is not downloaded.
+    if (options.platform === undefined) assertEngineRunsHere();
     const space = await statfs(root);
     if (space.bavail * space.bsize < asset.Size * 5)
       throw new Error(`Engine installation needs at least ${asset.Size * 5} free bytes at ${root}`);
