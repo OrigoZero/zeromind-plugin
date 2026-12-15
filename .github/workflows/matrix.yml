@@ -29,13 +29,32 @@ jobs:
       ids: ${{ steps.list.outputs.ids }}
     steps:
       - uses: actions/checkout@v4
+      # After Publish: only a plain X.Y.Z tag whose release carries the CLI
+      # (what releases/latest serves, so what the live line installs). The
+      # Publish run's own result is not read: its npm job can fail while the
+      # GitHub release it made is whole.
+      - name: The release the live line now serves
+        id: release
+        if: github.event_name == 'workflow_run'
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx zero-cli.tgz; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$TAG released no zero-cli.tgz the live line serves; nothing to run"
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
       - id: list
+        if: steps.release.outputs.released != 'false'
         run: echo "ids=$(node -p 'JSON.stringify(require("./matrix/profiles.json").profiles.map(p => p.id))')" >> "$GITHUB_OUTPUT"
 
   profile:
     needs: profiles
+    if: needs.profiles.outputs.ids != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -66,8 +85,8 @@ jobs:
           retention-days: 14
 
   report:
-    needs: profile
-    if: always()
+    needs: [profiles, profile]
+    if: always() && needs.profiles.outputs.ids != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -88,5 +107,6 @@ jobs:
           if [ "${{ github.event_name }}" = schedule ] || [ "${{ github.event_name }}" = workflow_run ]; then
             issues="--issues --repo ${{ github.repository }} --run-url ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
-          for d in matrix-results/matrix-*; do mv "$d" "matrix-results/${d#matrix-results/matrix-}"; done
+          mkdir -p matrix-results
+          for d in matrix-results/matrix-*; do [ -d "$d" ] && mv "$d" "matrix-results/${d#matrix-results/matrix-}"; done
           node matrix/report.mjs matrix-results $issues | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,11 +1,12 @@
-// How many colours a PNG holds, decoded here so the check needs no package:
-// 8-bit greyscale, RGB, palette, grey-alpha and RGBA, not interlaced.
+// How many colours a PNG holds and how much of it the commonest one covers,
+// decoded here so the check needs no package: 8-bit greyscale, RGB,
+// palette (by index), grey-alpha and RGBA (by colour, alpha ignored), not interlaced.
 
 import { inflateSync } from "node:zlib";
 
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
-/** `{ colours, width, height }`, or `{ error }` for a file that is not a PNG this reads. */
+/** `{ colours, dominant, width, height }` (`dominant`: the commonest colour's share of the pixels), or `{ error }` for a file that is not a PNG this reads. */
 export function pngColours(file) {
   if (file.length < 8 || file.readUInt32BE(0) !== 0x89504e47) return { error: "not a PNG" };
   let offset = 8;
@@ -26,7 +27,8 @@ export function pngColours(file) {
   if (header.depth !== 8 || !channels || header.interlace) return { error: `a PNG this check does not read (depth ${header.depth}, colour type ${header.colour})` };
   const raw = inflateSync(Buffer.concat(data));
   const stride = header.width * channels;
-  const seen = new Set();
+  const seen = new Map();
+  const colourBytes = Math.min(channels, 3);
   let previous = Buffer.alloc(stride);
   for (let y = 0; y < header.height; y++) {
     const at = y * (stride + 1);
@@ -47,8 +49,12 @@ export function pngColours(file) {
       }
       row[x] = (row[x] + add) & 0xff;
     }
-    for (let x = 0; x < stride && seen.size < 4096; x += channels) seen.add(row.toString("latin1", x, x + channels));
+    for (let x = 0; x < stride; x += channels) {
+      const key = row.toString("latin1", x, x + (header.colour === 4 ? 1 : colourBytes));
+      seen.set(key, (seen.get(key) ?? 0) + 1);
+    }
     previous = row;
   }
-  return { colours: seen.size, width: header.width, height: header.height };
+  const dominant = Math.max(...seen.values()) / (header.width * header.height);
+  return { colours: seen.size, dominant, width: header.width, height: header.height };
 }

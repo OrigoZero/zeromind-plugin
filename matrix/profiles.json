@@ -42,7 +42,6 @@
         "home": "4900m",
         "tmp": "4900m"
       },
-      "workspace": "20g",
       "pid1Reaps": false,
       "network": {
         "mode": "proxy",
@@ -52,7 +51,8 @@
         ],
         "tls": "intercept",
         "caInSystemStore": true,
-        "noProxy": "localhost,127.0.0.1,::1,.internal,.local,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,metadata.google.internal,.svc,.cluster.local"
+        "noProxy": "localhost,127.0.0.1,::1,.internal,.local,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,metadata.google.internal,.svc,.cluster.local",
+        "allProxy": true
       },
       "knownFailure": {
         "step": "capture",
@@ -89,7 +89,7 @@
       "id": "muse",
       "tier": "target",
       "title": "Meta Muse",
-      "source": "Meta's published Muse Secure VM design and press, R3 (2026-12-15); not measured",
+      "source": "Meta's published Muse Secure VM design and press, R3 (2026-12-15); not measured. Container root is user-namespace root under rootless podman; podman's default capabilities and seccomp already leave out NET_ADMIN and io_uring.",
       "image": {
         "base": "docker.io/library/debian:13",
         "packages": []
@@ -98,14 +98,10 @@
       "cpus": 2,
       "memory": "7700m",
       "pid1Reaps": true,
-      "dropCaps": [
-        "NET_ADMIN"
-      ],
       "network": {
         "mode": "proxy",
         "allow": "*",
         "tls": "intercept",
-        "askPerHost": true,
         "noProxy": "localhost,127.0.0.1,::1"
       },
       "knownFailure": {

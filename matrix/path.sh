@@ -48,9 +48,9 @@ step() {
 if [ "$PHASE" = first ]; then
   step install 300 npm install -g --prefix "$HOME/.local" "$CLI"
 fi
-step new 1200 zero new "Matrix probe"
-step run 300 bash -c 'out=$(zero run "return 1 + 1") && echo "$out" && [ "$(echo "$out" | tail -1)" = 2 ]'
-step capture 600 zero capture -o "$REPORT/shot1$SUFFIX.png"
-step play 300 zero run 'engine.mode = "play"; return engine.mode'
-step capture-play 600 zero capture -o "$REPORT/shot2$SUFFIX.png"
-step close 120 zero close
+step new 900 zero new "Matrix probe"
+step run 180 bash -c 'out=$(zero run "return 1 + 1"); rc=$?; echo "$out"; [ "$rc" = 0 ] && echo "$out" | grep -qx 2'
+step capture 300 zero capture -o "$REPORT/shot1$SUFFIX.png"
+step play 180 zero run 'engine.mode = "play"; return engine.mode'
+step capture-play 300 zero capture -o "$REPORT/shot2$SUFFIX.png"
+step close 60 zero close

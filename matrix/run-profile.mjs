@@ -40,6 +40,9 @@ const run = (argv, opts = {}) =>
   execFileSync(podman, argv, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20, ...opts }).trim();
 const tryRun = (argv) => spawnSync(podman, argv, { encoding: "utf8" });
 const say = (line) => console.log(`[${id}] ${line}`);
+// What one run of the path may take: under the job's limit, so a slow row is
+// stopped and reported here rather than cancelled with no report.
+const PHASE_BUDGET_MS = 45 * 60 * 1000;
 
 // Names unique to this run, so runs side by side never share anything.
 const tag = `zm-${id}-${randomBytes(3).toString("hex")}`;
@@ -111,17 +114,17 @@ async function main() {
   let proxyName;
   if (net.mode === "proxy") {
     network = `${tag}-int`;
-    run(["network", "create", "--internal", network]);
     made.networks.push(network);
+    run(["network", "create", "--internal", network]);
     proxyName = `${tag}-proxy`;
     const allow = allowList(net.allow).join(",");
+    made.containers.push(proxyName);
     run(["run", "-d", "--name", proxyName, "--network", network, "-e", `ALLOW=${allow}`, "-e", `DENY=${(net.deny ?? []).join(",")}`,
       "-e", `TLS=${net.tls === "intercept" ? "intercept" : "none"}`, "-e", "STATE=/state", proxyImage()]);
-    made.containers.push(proxyName);
     run(["network", "connect", "podman", proxyName]);
     const url = `http://${proxyName}:3128`;
     for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) env.push("-e", `${name}=${url}`);
-    if (profile.id === "chatgpt-dot") env.push("-e", `ALL_PROXY=${url}`, "-e", `all_proxy=${url}`);
+    if (net.allProxy) env.push("-e", `ALL_PROXY=${url}`, "-e", `all_proxy=${url}`);
     if (net.noProxy) env.push("-e", `NO_PROXY=${net.noProxy}`, "-e", `no_proxy=${net.noProxy}`);
     if (net.tls === "intercept") env.push("-e", "SSL_CERT_FILE=/etc/zero-matrix/ca-bundle.pem", "-e", "NODE_EXTRA_CA_CERTS=/etc/zero-matrix/ca-bundle.pem");
   }
@@ -131,17 +134,17 @@ async function main() {
   if (profile.tmpfs?.tmp) mounts.push("--tmpfs", `/tmp:rw,size=${profile.tmpfs.tmp},mode=1777`);
   if (profile.imageUpdate) {
     const volume = `${tag}-home`;
-    run(["volume", "create", volume]);
     made.volumes.push(volume);
+    run(["volume", "create", volume]);
     mounts.push("-v", `${volume}:${home}`);
   }
 
   const client = (phase) => {
     const name = `${tag}-client-${phase}`;
+    made.containers.push(name);
     run(["run", "-d", "--name", name, "--network", network, "--cpus", String(cores), "--memory", String(memoryCap),
       ...(profile.pid1Reaps ? ["--init"] : []), ...(profile.dropCaps ?? []).flatMap((c) => ["--cap-drop", c]),
       ...mounts, ...env, "-e", `HOME=${home}`, clientImage, "sleep", "infinity"]);
-    made.containers.push(name);
     // A home folder mounted in (a tmpfs, the volume an image update keeps) belongs to the agent.
     if (user !== "root") run(["exec", "--user", "root", name, "chown", `${user}:${user}`, home]);
     run(["cp", join(here, "path.sh"), `${name}:/usr/local/bin/zero-matrix-path`]);
@@ -175,12 +178,25 @@ async function main() {
     say(`phase ${phase}: running the path (${cores} cores, ${result.machine.memoryMiB} MiB, ${net.mode}${net.tls === "intercept" ? ", TLS opened" : ""})`);
     const path = spawnSync(podman, ["exec", "--user", user, "-w", "/workspace", "-e", `PHASE=${phase}`,
       "-e", `CLI=${/^https?:/.test(cli) ? cli : "/cli/zero-cli.tgz"}`, name, "bash", "/usr/local/bin/zero-matrix-path"],
-      { encoding: "utf8", timeout: 60 * 60 * 1000 });
+      { encoding: "utf8", timeout: PHASE_BUDGET_MS, maxBuffer: 16 << 20 });
+    result.exec ??= {};
+    result.exec[phase] = {
+      status: path.status,
+      signal: path.signal,
+      error: path.error?.message,
+      output: `${path.stdout ?? ""}${path.stderr ?? ""}`.trim().split("\n").slice(-20).join("\n"),
+    };
     const copied = tryRun(["cp", `${name}:/report/.`, out]);
     if (copied.status !== 0) say(`could not copy the report: ${copied.stderr.trim()}`);
     const file = join(out, phase === "first" ? "steps.jsonl" : `steps-${phase}.jsonl`);
     const lines = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
-    const steps = lines.filter(Boolean).map((line) => JSON.parse(line));
+    const steps = lines.flatMap((line) => {
+      try {
+        return line ? [JSON.parse(line)] : [];
+      } catch {
+        return [];
+      }
+    });
     result.steps.push(...steps);
     const failed = steps.find((s) => !s.ok);
     if (failed || path.status !== 0) break;
@@ -192,33 +208,51 @@ async function main() {
   }
   if (proxyName) {
     const hosts = tryRun(["exec", proxyName, "cat", "/state/hosts.json"]);
-    result.hosts = hosts.status === 0 ? JSON.parse(hosts.stdout) : [];
+    try {
+      result.hosts = JSON.parse(hosts.stdout);
+    } catch {
+      result.hosts = undefined;
+      result.hostsError = `the proxy's host list could not be read (${hosts.stderr.trim() || "unreadable"})`;
+    }
     writeFileSync(join(out, "proxy.log"), tryRun(["logs", proxyName]).stdout);
   }
 }
 
 function judge() {
   const failed = result.steps.find((s) => !s.ok);
-  const order = ["install", "new", "run", "capture", "play", "capture-play", "close"];
-  const expected = order.length + (profile.imageUpdate ? order.length - 1 : 0);
-  // A capture must hold more than one colour.
+  const order = (phase) => (phase === "first" ? ["install"] : []).concat(["new", "run", "capture", "play", "capture-play", "close"]);
+  // A capture must show something: more than one colour, and no one colour over 99.9 % of it.
   for (const step of result.steps.filter((s) => s.ok && s.step.startsWith("capture"))) {
     const file = join(out, `${step.step === "capture" ? "shot1" : "shot2"}${step.phase === "first" ? "" : `-${step.phase}`}.png`);
-    const colours = existsSync(file) ? pngColours(readFileSync(file)) : { error: "no file" };
-    step.colours = colours.colours ?? colours.error;
-    if (!(colours.colours > 1)) {
+    let picture;
+    try {
+      picture = existsSync(file) ? pngColours(readFileSync(file)) : { error: "missing" };
+    } catch (error) {
+      picture = { error: `unreadable (${error.message})` };
+    }
+    step.colours = picture.colours ?? picture.error;
+    step.dominant = picture.dominant;
+    if (picture.error || picture.colours < 2 || picture.dominant > 0.999) {
       // Every capture is measured; the first blank one is where the path failed.
       step.ok = false;
-      step.tail = `the capture is ${colours.error ?? "a single colour"} (${colours.width}x${colours.height})`;
+      step.tail = picture.error
+        ? `the capture is ${picture.error}`
+        : `the capture is ${picture.colours < 2 ? "a single colour" : `${(picture.dominant * 100).toFixed(2)} % one colour`} (${picture.width}x${picture.height})`;
     }
   }
   const first = result.steps.find((s) => !s.ok) ?? failed;
   // The first picture that shows something, whichever capture it came from.
   const firstPng = result.steps.find((s) => s.step.startsWith("capture") && s.phase === "first" && s.ok);
   result.secondsToFirstPng = firstPng?.at;
-  if (!first && result.steps.length < expected) {
-    result.failedStep = order[result.steps.length % order.length] ?? "path";
-    result.reason = "the path ended before this step";
+  const phases = profile.imageUpdate ? ["first", "again"] : ["first"];
+  const missing = phases
+    .flatMap((phase) => order(phase).map((step) => ({ phase, step })))
+    .find(({ phase, step }) => !result.steps.some((s) => s.phase === phase && s.step === step));
+  if (!first && missing) {
+    // The path stopped without a step saying so: what the run itself printed is the reason.
+    const ran = result.exec?.[missing.phase];
+    result.failedStep = missing.phase === "first" ? missing.step : `${missing.step} (${missing.phase})`;
+    result.reason = `the path ended before this step${ran ? ` (exit ${ran.status ?? ran.signal ?? "none"}${ran.error ? `: ${ran.error}` : ""})\n${ran.output}` : ""}`;
   } else if (first) {
     result.failedStep = first.phase === "first" ? first.step : `${first.step} (${first.phase})`;
     result.reason = first.timedOut ? `timed out after ${first.seconds} s\n${first.tail}` : first.tail;
@@ -249,7 +283,13 @@ try {
   for (const name of made.networks) tryRun(["network", "rm", "-f", name]);
   for (const name of made.volumes) tryRun(["volume", "rm", "-f", name]);
 }
-if (result.failedStep !== "setup") judge();
-else result.status = "fail";
+try {
+  if (result.failedStep !== "setup") judge();
+  else result.status = "fail";
+} catch (error) {
+  result.status = "fail";
+  result.failedStep ??= "judge";
+  result.reason = `the matrix could not judge this run: ${error.message}`;
+}
 writeFileSync(join(out, "result.json"), JSON.stringify(result, null, 2));
-say(`${result.status}${result.failedStep ? ` at ${result.failedStep}` : ""}${result.secondsToFirstPng ? `; first PNG at ${result.secondsToFirstPng} s` : ""}`);
+say(`${result.status}${result.failedStep ? ` at ${result.failedStep}` : ""}${result.secondsToFirstPng ? `; first picture at ${result.secondsToFirstPng} s` : ""}`);

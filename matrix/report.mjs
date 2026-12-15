@@ -17,11 +17,34 @@ const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const dir = args[0];
-const order = JSON.parse(readFileSync(join(here, "profiles.json"), "utf8")).profiles.map((p) => p.id);
-const results = readdirSync(dir)
-  .filter((name) => existsSync(join(dir, name, "result.json")))
-  .map((name) => JSON.parse(readFileSync(join(dir, name, "result.json"), "utf8")))
-  .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+const profiles = JSON.parse(readFileSync(join(here, "profiles.json"), "utf8")).profiles;
+const order = profiles.map((p) => p.id);
+const found = new Map(
+  readdirSync(dir)
+    .filter((name) => existsSync(join(dir, name, "result.json")))
+    .map((name) => {
+      try {
+        const result = JSON.parse(readFileSync(join(dir, name, "result.json"), "utf8"));
+        return [result.id, result];
+      } catch (error) {
+        return [name, { id: name, status: "fail", failedStep: "report", reason: `its result.json is unreadable: ${error.message}` }];
+      }
+    }),
+);
+// Every row the profiles name is reported; one whose job left no result is red.
+const results = order.map((id) => {
+  const profile = profiles.find((p) => p.id === id);
+  return (
+    found.get(id) ?? {
+      id,
+      tier: profile.tier,
+      title: profile.title,
+      status: "fail",
+      failedStep: "no result",
+      reason: "the row's job wrote no result (it was cancelled, timed out, or could not start); its job log says why",
+    }
+  );
+});
 
 const red = (r) => r.status === "fail" || r.status === "known-changed" || r.status === "known-passes";
 const STATUS = {
@@ -35,7 +58,7 @@ const issueLink = (ref) => {
   const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref ?? "");
   return m ? `[${ref}](https://github.com/${m[1]}/issues/${m[2]})` : (ref ?? "");
 };
-const firstLine = (text) => (text ?? "").split("\n").filter((l) => l.trim()).at(-1)?.slice(0, 160) ?? "";
+const lastLine = (text) => (text ?? "").split("\n").filter((l) => l.trim()).at(-1)?.slice(0, 160) ?? "";
 const cell = (text) => String(text ?? "").replace(/\|/g, "\\|");
 
 const lines = [
@@ -54,10 +77,10 @@ for (const r of results) {
         ? ""
         : r.status === "known-passes"
           ? `${issueLink(r.knownFailure.issue)} no longer fails here`
-          : firstLine(r.reason);
+          : lastLine(r.reason);
   const cores = r.machine && r.machine.cores !== r.machine.wantedCores ? ` (${r.machine.cores} of ${r.machine.wantedCores} cores)` : "";
   lines.push(
-    `| \`${r.id}\` | ${r.tier} | ${STATUS[r.status] ?? r.status} | ${r.failedStep ?? ""} | ${r.secondsToFirstPng !== undefined ? `${r.secondsToFirstPng} s${cores}` : ""} | ${r.hostsAsked ?? "direct"}${r.hostsRefused?.length ? ` (refused: ${r.hostsRefused.join(", ")})` : ""} | ${cell(why)} |`,
+    `| \`${r.id}\` | ${r.tier} | ${STATUS[r.status] ?? r.status} | ${r.failedStep ?? ""} | ${r.secondsToFirstPng !== undefined ? `${r.secondsToFirstPng} s${cores}` : ""} | ${r.hostsAsked ?? (profiles.find((p) => p.id === r.id)?.network.mode === "direct" ? "direct" : "")}${r.hostsRefused?.length ? ` (refused: ${r.hostsRefused.join(", ")})` : ""} | ${cell(why)} |`,
   );
 }
 const markdown = lines.join("\n") + "\n";
@@ -74,26 +97,38 @@ if (args.includes("--issues")) {
   } catch {
     /* The label stays as it is. */
   }
+  // Every open matrix issue, read directly (the search index lags behind new issues).
+  let open = [];
+  try {
+    open = JSON.parse(gh("issue", "list", "--state", "open", "--label", "platform-matrix", "--limit", "200", "--json", "number,title"));
+  } catch (error) {
+    console.error(`could not list the open matrix issues: ${error.message}`);
+  }
   for (const r of results) {
     const title = `Platform matrix: ${r.id} is red`;
-    const open = JSON.parse(gh("issue", "list", "--state", "open", "--label", "platform-matrix", "--search", `"${title}" in:title`, "--json", "number,title"))
-      .find((i) => i.title === title);
+    const issue = open.find((i) => i.title === title);
     const body = [
-      `**${r.title}** (\`${r.id}\`): ${STATUS[r.status]}${r.failedStep ? ` at \`${r.failedStep}\`` : ""}.`,
+      `**${r.title ?? r.id}** (\`${r.id}\`): ${STATUS[r.status] ?? r.status}${r.failedStep ? ` at \`${r.failedStep}\`` : ""}.`,
       "",
-      r.knownFailure ? `Known failure: ${issueLink(r.knownFailure.issue)} at \`${r.knownFailure.step}\`, saying "${r.knownFailure.says}".` : "",
+      r.knownFailure
+        ? `Known failure: ${issueLink(r.knownFailure.issue)} at \`${r.knownFailure.step}\`${r.knownFailure.says ? `, saying "${r.knownFailure.says}"` : ""}.`
+        : "",
       "",
-      "```",
-      (r.reason ?? "").slice(-3000),
-      "```",
+      "````text",
+      (r.reason ?? "").slice(-3000).replace(/@(?=\w)/g, "@\u200b"),
+      "````",
       "",
       runUrl ? `Run: ${runUrl}` : "",
     ].join("\n");
-    if (red(r)) {
-      if (open) gh("issue", "comment", String(open.number), "--body", body);
-      else gh("issue", "create", "--title", title, "--label", "platform-matrix", "--body", body);
-    } else if (open) {
-      gh("issue", "close", String(open.number), "--comment", `\`${r.id}\` is ${STATUS[r.status]} again.${runUrl ? ` Run: ${runUrl}` : ""}`);
+    try {
+      if (red(r)) {
+        if (issue) gh("issue", "comment", String(issue.number), "--body", body);
+        else gh("issue", "create", "--title", title, "--label", "platform-matrix", "--body", body);
+      } else if (issue) {
+        gh("issue", "close", String(issue.number), "--comment", `\`${r.id}\` is ${STATUS[r.status]} again.${runUrl ? ` Run: ${runUrl}` : ""}`);
+      }
+    } catch (error) {
+      console.error(`could not update the issue of ${r.id}: ${error.message}`);
     }
   }
 }
