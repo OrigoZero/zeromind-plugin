@@ -374,8 +374,12 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.9.1 is published as `@origozero/zero` and `@origozero/zeromind`, and as
-`zero-cli.tgz` on each GitHub release. With no account, `zero new` starts an
+0.9.2 is `zero-cli.tgz` on each GitHub release (`npm install -g
+https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz`);
+the npm registry carries `@origozero/zeromind` 0.8.2 until its publish is
+authorized again (#93). Behind a proxy, calls to the engine on this computer go direct and a host the
+proxy refuses is named with what to allow; on a glibc older than the engine's
+(2.39) it says so before downloading anything. With no account, `zero new` starts an
 engine on this computer offline, which `zero run`, `zero capture` and `zero guide`
 reach. With an account, it takes a
 machine from install to a running engine on a new world in three commands
