@@ -41,12 +41,29 @@ export type LocalEngine = {
 /** What the keeper states when the engine ended before it served. */
 type Ended = { name: string; exited: number | string; log: string };
 
+/**
+ * Whether process `pid` still runs. A zombie (ended, and not yet reaped by its
+ * parent, as under a container's process 1 that reaps nothing) has ended.
+ */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
+  }
+  return processState(pid) !== "Z";
+}
+
+/**
+ * The state letter of process `pid` (`/proc/<pid>/stat` field 3: `R`, `S`,
+ * `Z` for a zombie, ...), or `undefined` where the kernel does not state it.
+ */
+export function processState(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+  } catch {
+    return undefined;
   }
 }
 

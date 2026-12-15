@@ -170,6 +170,43 @@ it("never takes a process that reused the engine's id for the engine, and never 
   expect(runningLocalEngine()).toBeUndefined();
 });
 
+it("reports an engine stopped when the processes it ended are left unreaped (#98)", async () => {
+  if (process.platform !== "linux") return; // Process states are read from /proc.
+  const { spawn } = await import("node:child_process");
+  const { stopLocalEngine, processStart, processState } = await import("../src/local-engine.js");
+  // A parent that never reaps, as a container's process 1 that is not an init:
+  // the shell starts a child, then becomes a sleep that waits for nothing.
+  const parent = spawn("sh", ["-c", "sleep 300 & echo $!; exec sleep 300"], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const pid = Number(
+      await new Promise<string>((resolve) => parent.stdout!.once("data", (chunk: Buffer) => resolve(String(chunk).trim()))),
+    );
+    const engine: LocalEngine = {
+      name: "Mine",
+      pid,
+      keeper: pid,
+      pidStart: processStart(pid),
+      keeperStart: processStart(pid),
+      port: 1,
+      token: "t",
+      softwareRendering: true,
+      log: join(dir, "log"),
+      startedAt: "",
+    };
+    writeFileSync(localEngineStatePath(), JSON.stringify(engine));
+    expect(runningLocalEngine()?.pid).toBe(pid);
+    const started = Date.now();
+    expect((await stopLocalEngine())?.pid).toBe(pid);
+    expect(Date.now() - started).toBeLessThan(5000);
+    // The process ended and stays a zombie of its parent; it counts as stopped.
+    expect(processState(pid)).toBe("Z");
+    expect(runningLocalEngine()).toBeUndefined();
+    expect(await stopLocalEngine()).toBeUndefined();
+  } finally {
+    parent.kill("SIGKILL");
+  }
+}, 30_000);
+
 it("starts, reaches and stops an engine through the keeper, and refuses a second", async () => {
   const { chmodSync } = await import("node:fs");
   // The build's modules: the keeper runs as its compiled file.
