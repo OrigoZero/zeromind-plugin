@@ -1,6 +1,6 @@
 ---
 name: ZeroMind
-version: 0.9.3
+version: 0.9.4
 schema: v1
 ---
 
