@@ -10,6 +10,8 @@ import { watchStdin, type StdinWatch } from "./stdin-prefetch.js";
 import { executeAndWait } from "./engine-execution.js";
 import { FIRST_RUN_HELP } from "./cli-first-run.js";
 import { EXPORT_HELP } from "./cli-export.js";
+import { SHOW_HELP } from "./cli-show.js";
+import { PREVIEW_HELP } from "./cli-preview.js";
 
 /** How long the first call waits for a command whose stdin is complete before streaming takes over. */
 const INLINE_WINDOW_MS = 10_000;
@@ -23,13 +25,15 @@ First run, no account needed:
   zero guide readme                     read how to build in it
   zero run 'return 1 + 1'               run Luau in that engine
   zero capture -o shot.png              save what it renders as an image
+  zero play                             run the game, then zero input / zero record / zero capture --describe
+
 
 With an account (worlds in ZeroMind, publishing):
   zero login --no-browser               approve this CLI's agent once; a person opens the printed link
   zero new "My Game"                    create a world and open a headless engine on it
   zero publish -m "first version"       commit, push and share it
 
-${FIRST_RUN_HELP}${EXPORT_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
+${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -66,7 +70,7 @@ zero open <world> --play opens the player; --dry-run previews an open URL.
 
 Existing integration commands:
 zeromind link       link an agent account through /link
-zeromind status     show the machine's linked identity
+zeromind status     show the engine's state and the machine's linked identity
 zeromind unlink     revoke that link
 zeromind install <harness>   configure the hosted connector
 zeromind upload <path> --world <world>   transfer local files
@@ -191,6 +195,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   if (command === "export") {
     const { runExportCli } = await import("./cli-export.js");
     await runExportCli(args, () => contextWorld(context));
+    return;
+  }
+  const { SHOW_COMMANDS, runShowCommand } = await import("./cli-show.js");
+  if ((SHOW_COMMANDS as readonly string[]).includes(command)) {
+    await runShowCommand(command as (typeof SHOW_COMMANDS)[number], args, context);
     return;
   }
   const { FIRST_RUN_COMMANDS, runFirstRunCommand } = await import("./cli-first-run.js");

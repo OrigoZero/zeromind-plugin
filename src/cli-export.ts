@@ -277,6 +277,10 @@ export async function exportCaller(
       );
     return { bearer: guest.session_token, world: local.world, guest: true };
   }
+  if (local && world === undefined)
+    throw new Error(
+      `A local engine runs here ("${local.name}") with a world on this computer only, so there is nothing in ZeroMind to export. zero close stops it; then zero new "<name>" with no --offline makes a world in ZeroMind (as this computer's guest when nobody signed in), which zero publish shares and zero export --web writes out.`,
+    );
   const { cliBearer } = await import("./cli-agent.js");
   const bearer = await cliBearer();
   return { bearer, world: world ?? (await connectedWorld()), guest: false };

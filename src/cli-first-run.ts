@@ -12,6 +12,7 @@ import { conversationId } from "./cli-state.js";
 import { remoteUrl } from "./server-spec.js";
 import { executeAndWait } from "./engine-execution.js";
 import { issuer } from "./zeromind-client.js";
+import { LocalEngineClient, runningLocalEngine, type LocalEngine } from "./local-engine.js";
 
 /** The commands this module runs. */
 export const FIRST_RUN_COMMANDS = ["new", "run", "capture", "publish", "guide"] as const;
@@ -30,6 +31,7 @@ zero run '<luau>'                         run Luau in the engine and print what 
 zero run <file.luau> | -f <file> | -      run a file, or the Luau on stdin
   --json                                 print the whole answer, logs included, as JSON
 zero capture [-o <file.png>]              save the engine's viewport as an image and print its path
+zero capture --describe [--json]          say what is on screen as text: the camera, what it shows and where, the UI's text
 zero publish [-m "<message>"]             commit and push the world, take it out of draft, print its address
                                          (as a guest: print the play link and the claim link to give the person)
   --keep-draft                           push but leave the world a draft only you can open
@@ -37,6 +39,9 @@ zero guide [<topic>]                      list the engine's guides, or print the
 `;
 
 type Client = Pick<McpHttpClient, "callTool">;
+
+/** A client for one engine, closed when the command is done with it. */
+export type EngineClient = Client & { close(): Promise<void> };
 
 /** What a hosted call answered, as data: structured content, else its text read as JSON, else the text. */
 export function outcomeData(outcome: ToolOutcome): unknown {
@@ -61,6 +66,7 @@ const nextSteps = (world: string) =>
     `Next:`,
     `  zero run 'return 1 + 1'            run Luau in "${world}"`,
     `  zero capture -o shot.png           see what the engine renders; attach the image to your reply`,
+    `  zero play                          run the game; then zero input key Space, zero record -o clip.mp4`,
     `  zero guide                         read the engine's guides`,
     `  zero publish -m "first version"    commit, push and share it`,
   ].join("\n");
@@ -253,15 +259,10 @@ export async function newLocalEngine(
         width: options.width ?? (softwareRendering ? 640 : 1280),
         height: options.height ?? (softwareRendering ? 360 : 720),
         idleMinutes,
-        ...(live
-          ? {
-              world: live.world.guid,
-              userToken: live.userToken,
-              // An agent builds its game from nothing: the world starts empty,
-              // which also loads fastest on a CPU renderer.
-              ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
-            }
-          : {}),
+        // An agent builds its game from nothing: the world, or the offline
+        // session, starts empty, which also loads fastest on a CPU renderer.
+        ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
+        ...(live ? { world: live.world.guid, userToken: live.userToken } : {}),
       },
       live ? { ...engineEnvironment(), [LAUNCHER_SECRET_ENV]: launcherSecret } : engineEnvironment(),
       log,
@@ -299,6 +300,8 @@ export async function newLocalEngine(
       `${(error as Error).message}\nThe world "${live.world.name}" (${live.world.guid}) was made in ZeroMind as this computer's guest; zero new "${options.name}" --offline starts an engine with no world instead.`,
     );
   }
+  const drawn = await drawFirstFrame(engine, log);
+  const firstFrames = drawn ? "" : " Its first frames can take a minute on a CPU renderer.";
   if (live)
     return {
       world: { guid: live.world.guid, name: live.world.name, guest: true, expires_at: live.expiresAt },
@@ -307,7 +310,7 @@ export async function newLocalEngine(
         rendering: softwareRendering ? "cpu" : "gpu",
         log: engine.log,
       },
-      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}. Its first frames can take a minute on a CPU renderer. zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
+      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}.${firstFrames} zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
     };
   return {
     world: { name: options.name, local: true },
@@ -317,8 +320,43 @@ export async function newLocalEngine(
       rendering: softwareRendering ? "cpu" : "gpu",
       log: engine.log,
     },
-    note: "This engine runs on this computer with no sign-in. Its first frames can take a minute on a CPU renderer. Publishing needs zero login.",
+    note: `This engine runs on this computer with no sign-in.${firstFrames} Publishing needs zero login.`,
   };
+}
+
+/**
+ * Draw the new engine's first frame, so the shaders that frame needs are
+ * compiled (on a CPU renderer, the slow part of a first frame) before
+ * `zero new` returns and the agent's first capture is quick. A capture asked
+ * before the world's scene is in is refused at once, so it is asked again
+ * until one is drawn. Answers whether a frame was drawn; a frame that is not
+ * drawn within `waitMs` is left to the first capture.
+ */
+export async function drawFirstFrame(
+  engine: LocalEngine,
+  log: (line: string) => void,
+  waitMs = 300_000,
+): Promise<boolean> {
+  const client = new LocalEngineClient(engine);
+  log("Drawing the first frame, so the first capture is quick.");
+  const deadline = Date.now() + waitMs;
+  let last = "";
+  for (;;) {
+    const asked = Date.now();
+    try {
+      // What `zero capture` asks with no options, so its views and passes are the ones built.
+      const answer = await client.callTool("capture", {});
+      if (!answer.isError) return true;
+      last = answer.text.split("\n")[0];
+    } catch (error) {
+      last = (error as Error).message.split("\n")[0];
+    }
+    if (Date.now() >= deadline) {
+      log(`The first frame was not drawn within ${Math.round(waitMs / 1000)} s (${last}); the first capture draws it.`);
+      return false;
+    }
+    if (Date.now() - asked < 1_000) await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
 }
 
 /** What a capture's line asks of an agent: the person it works for sees the game only through the pictures it sends. */
@@ -331,6 +369,7 @@ const localNextSteps = (world: string, guest = false) =>
     `  zero guide                         read the engine's guides (start with: zero guide readme)`,
     `  zero run 'return 1 + 1'            run Luau in it`,
     `  zero capture -o shot.png           see what it renders; attach the image to your reply`,
+    `  zero play                          run the game; then zero input key Space, zero record -o clip.mp4`,
     ...(guest
       ? [`  zero publish -m "first version"    save it and get the play link and the claim link for the person`]
       : []),
@@ -661,6 +700,44 @@ export async function readGuide(client: Client, topic: string | undefined): Prom
   return found.text;
 }
 
+/** A client for the engine running on this computer, saying which one it reaches. */
+function localClient(local: LocalEngine, log: (line: string) => void): EngineClient {
+  // While a local engine runs, these commands reach it; say so, since a
+  // signed-in person may also have an engine in ZeroMind.
+  log(`(local engine "${local.name}"; zero close stops it)`);
+  return new LocalEngineClient(local);
+}
+
+/** A client for this context's engine in ZeroMind, as the signed-in agent. */
+async function hostedClient(context: string | undefined): Promise<EngineClient> {
+  const endpoint = remoteUrl();
+  const conversation = await conversationId(endpoint, context);
+  let bearer: string;
+  try {
+    bearer = await cliBearer();
+  } catch (error) {
+    if (!notSignedIn(error)) throw error;
+    throw new Error(
+      'No engine runs here: zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.',
+    );
+  }
+  return new McpHttpClient(endpoint, bearer, "zero-cli", conversation);
+}
+
+/**
+ * The engine the commands after `zero new` reach: the local engine while one
+ * runs on this computer, else this context's engine in ZeroMind.
+ */
+export async function engineClient(
+  context: string | undefined,
+  log: (line: string) => void,
+): Promise<{ client: EngineClient; local?: LocalEngine }> {
+  const local = runningLocalEngine();
+  return local
+    ? { client: localClient(local, log), local }
+    : { client: await hostedClient(context) };
+}
+
 /** Run one of {@link FIRST_RUN_COMMANDS} with `args` after the command name. */
 export async function runFirstRunCommand(
   command: FirstRunCommand,
@@ -725,33 +802,12 @@ export async function runFirstRunCommand(
       return;
     }
   }
-  const { runningLocalEngine, LocalEngineClient } = await import("./local-engine.js");
   const local = parsed.new ? undefined : runningLocalEngine();
   if (local && parsed.publish && !local.world)
     throw new Error(
       `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
     );
-  let client: Client & { close(): Promise<void> };
-  if (local) {
-    // While a local engine runs, these commands reach it; say so, since a
-    // signed-in person may also have an engine in ZeroMind.
-    log(`(local engine "${local.name}"; zero close stops it)`);
-    client = new LocalEngineClient(local);
-  }
-  else {
-    const endpoint = remoteUrl();
-    const conversation = await conversationId(endpoint, context);
-    let bearer: string;
-    try {
-      bearer = await cliBearer();
-    } catch (error) {
-      if (!notSignedIn(error)) throw error;
-      throw new Error(
-        'No engine runs here: zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.',
-      );
-    }
-    client = new McpHttpClient(endpoint, bearer, "zero-cli", conversation);
-  }
+  const client = local ? localClient(local, log) : await hostedClient(context);
   try {
     if (parsed.new) {
       const endpoint = remoteUrl();
@@ -761,6 +817,9 @@ export async function runFirstRunCommand(
       log(nextSteps(parsed.new.name));
     } else if (parsed.run) {
       process.exitCode = await runLuau(client, parsed.run.code, parsed.run.json, out, err);
+    } else if (parsed.capture?.describe) {
+      const described = await describeScreen(client);
+      out(parsed.capture.json ? JSON.stringify(described, null, 2) + "\n" : described.text + "\n");
     } else if (parsed.capture) {
       const saved = saveCapture(
         await client.callTool("capture", parsed.capture.input),
@@ -788,25 +847,94 @@ export async function runFirstRunCommand(
   }
 }
 
-export function parseCapture(args: string[]): { output?: string; input: Record<string, unknown> } {
+export type CaptureOptions = {
+  output?: string;
+  input: Record<string, unknown>;
+  /** Answer what is on screen as text instead of saving an image. */
+  describe?: boolean;
+  /** With `describe`, print the whole description as JSON. */
+  json?: boolean;
+};
+
+export function parseCapture(args: string[]): CaptureOptions {
   let output: string | undefined;
   let input: Record<string, unknown> = {};
+  let describe = false;
+  let json = false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === "-o" || flag === "--output") output = required(args, ++i, flag);
+    else if (flag === "--describe") describe = true;
+    else if (flag === "--json") json = true;
     else if (args[i] === "--input") {
       const parsed: unknown = JSON.parse(required(args, ++i, "--input"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         throw new Error("--input must be a JSON object");
       input = parsed as Record<string, unknown>;
-    } else throw new Error(`Unexpected argument: ${args[i]}\nUsage: zero capture [-o <file.png>]`);
+    } else
+      throw new Error(
+        `Unexpected argument: ${args[i]}\nUsage: zero capture [-o <file.png>] | zero capture --describe [--json]`,
+      );
   }
+  if (describe && output)
+    throw new Error("--describe answers in text and saves no image; drop -o, or take the image with a second zero capture");
+  if (json && !describe) throw new Error("--json goes with --describe");
+  if (describe) return { input, describe, json };
   // The file's name chooses the image's format, unless the input names one.
   if (output && input.format === undefined) {
     if (/\.png$/i.test(output)) input = { ...input, format: "png" };
     else if (/\.jpe?g$/i.test(output)) input = { ...input, format: "jpeg" };
   }
   return { output, input };
+}
+
+/**
+ * The value a registry tool returned through `use_tool`: the `value` of its
+ * `{ ok, tool, value }` answer, or the `result` an answer wraps it in, else
+ * the answer itself.
+ */
+export function toolValue(outcome: ToolOutcome): unknown {
+  let value = outcomeData(outcome);
+  for (let depth = 0; depth < 4; depth++) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const row = value as Record<string, unknown>;
+    if (row.error !== undefined && row.error !== null)
+      throw new Error(typeof row.error === "string" ? row.error : JSON.stringify(row.error));
+    if (row.ok === false && row.error === undefined)
+      throw new Error(`${String(row.tool ?? "The tool")} failed: ${JSON.stringify(row).slice(0, 500)}`);
+    // `use_tool` answers `{ ok, tool, value }`; `execute` answers `{ result }`.
+    if (typeof row.tool === "string" && "value" in row) value = row.value;
+    else if ("result" in row) value = row.result;
+    else return value;
+  }
+  return value;
+}
+
+/** Run `toolbox.tool` from the engine's registry with positional `args` and answer its value. */
+export async function useTool(
+  client: Client,
+  toolbox: string,
+  tool: string,
+  args: unknown[] = [],
+): Promise<unknown> {
+  return toolValue(await client.callTool("use_tool", { toolbox, tool, args }));
+}
+
+/** What is on screen, as the engine's `viewport.describe` says it. */
+export async function describeScreen(client: Client): Promise<{ text: string } & Record<string, unknown>> {
+  let value: unknown;
+  try {
+    value = await useTool(client, "viewport", "describe");
+  } catch (error) {
+    if (/has no tool 'describe'/.test((error as Error).message))
+      throw new Error(
+        "This engine cannot describe its screen yet (its viewport toolbox has no describe). zero engine install updates it; zero capture -o shot.png takes a picture meanwhile.",
+      );
+    throw error;
+  }
+  if (!value || typeof value !== "object" || typeof (value as { text?: unknown }).text !== "string")
+    throw new Error(`The engine answered no description: ${JSON.stringify(value).slice(0, 500)}`);
+  return value as { text: string } & Record<string, unknown>;
 }
 
 function parsePublish(args: string[]): { message: string; keepDraft: boolean } {

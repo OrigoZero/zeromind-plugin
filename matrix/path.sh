@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The scripted path an agent takes, run inside a profile's container as its
 # user: install the CLI from the live line, make a game engine, run Luau,
-# capture, enter play, capture again, close. Each step appends one JSON line to
+# capture, enter play, capture again, press a key and click, record a clip,
+# read the status and the logs, describe the screen, close. Each step appends one JSON line to
 # $REPORT/steps.jsonl (steps-<phase>.jsonl after the first phase) and keeps its
 # output in $REPORT/<step>.log; the path stops at the first step that fails.
 #
@@ -67,6 +68,11 @@ fi
 step new 900 zero new "Matrix probe"
 step run 180 bash -c 'out=$(zero run "return 1 + 1"); rc=$?; echo "$out"; [ "$rc" = 0 ] && echo "$out" | grep -qx 2'
 step capture 300 zero capture -o "$REPORT/shot1$SUFFIX.png"
-step play 180 zero run 'engine.mode = "play"; return engine.mode'
+step play 180 bash -c 'out=$(zero play); rc=$?; echo "$out"; [ "$rc" = 0 ] && echo "$out" | grep -q "\"mode\": \"play\""'
 step capture-play 300 zero capture -o "$REPORT/shot2$SUFFIX.png"
+step input 120 bash -c 'zero input key Space && zero input click 0.5 0.5'
+step record 300 bash -c 'zero record -o "$REPORT/clip$SUFFIX.mp4" --seconds 3 && [ -s "$REPORT/clip$SUFFIX.mp4" ]'
+step status 120 bash -c 'out=$(zero status); rc=$?; echo "$out"; [ "$rc" = 0 ] && echo "$out" | grep -q "^mode: *play"'
+step logs 60 bash -c 'out=$(zero logs -n 20); rc=$?; echo "$out"; [ "$rc" = 0 ] && [ -n "$out" ]'
+step describe 180 bash -c 'out=$(zero capture --describe); rc=$?; echo "$out"; [ "$rc" = 0 ] && echo "$out" | grep -q "^Play mode"'
 step close 60 zero close

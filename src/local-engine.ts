@@ -135,7 +135,7 @@ export function assertNoLocalEngine(): void {
 }
 
 /** The last lines of the local engine's log. */
-async function logTail(path: string, lines = 15): Promise<string> {
+export async function logTail(path: string, lines = 15): Promise<string> {
   try {
     return (await readFile(path, "utf8")).trimEnd().split("\n").slice(-lines).join("\n");
   } catch {
@@ -154,7 +154,7 @@ export type LocalStartOptions = {
   world?: string;
   /** The `ses_` the engine connects to `world` with, handed over in its environment. */
   userToken?: string;
-  /** How a new `world` starts when this boot first seeds it (`--world-start`), where the engine takes it. */
+  /** How a new `world` starts when this boot first seeds it, or how the offline session starts (`--world-start`), where the engine takes it. */
   worldStart?: string;
   /** How long to wait for the engine to serve; its first boot downloads the built-in library. */
   waitMs?: number;
@@ -185,7 +185,7 @@ async function launch(
   const args = [
     "--subclient",
     ...(options.world ? ["--world-guid", options.world] : ["--offline"]),
-    ...(options.world && options.worldStart ? ["--world-start", options.worldStart] : []),
+    ...(options.worldStart ? ["--world-start", options.worldStart] : []),
     "--headless",
     "--headless-width",
     String(options.width),
@@ -364,6 +364,24 @@ export class LocalEngineClient {
     if (!response.ok || body.error)
       return { text: body.error?.message ?? `HTTP ${response.status}`, isError: true };
     return localOutcome(body.result ?? {});
+  }
+
+  /**
+   * Read one of the engine's own routes (`/engine/status`, `/engine/logs`),
+   * which its HTTP thread answers without waiting for a frame, so a busy or
+   * stopped frame loop still answers. Answers `undefined` when the engine does
+   * not answer within `timeoutMs`.
+   */
+  async route(path: string, timeoutMs = 5_000): Promise<{ status: number; text: string } | undefined> {
+    try {
+      const response = await fetch(`http://127.0.0.1:${this.engine.port}${path}`, {
+        headers: { authorization: `Bearer ${this.engine.token}`, "x-zero-client": LOCAL_CLIENT_ID },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return { status: response.status, text: await response.text() };
+    } catch {
+      return undefined;
+    }
   }
 
   async close(): Promise<void> {}

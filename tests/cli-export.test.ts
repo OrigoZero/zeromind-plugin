@@ -190,6 +190,12 @@ describe("exportCaller", () => {
     who.guest.mockReturnValue(undefined);
     await expect(exportCaller(undefined, connected)).rejects.toThrow("no longer holds");
   });
+  it("says an offline engine's world has nothing in ZeroMind to export", async () => {
+    who.local.mockReturnValue({ port: 1, name: "offline" });
+    await expect(exportCaller(undefined, async () => WORLD)).rejects.toThrow(
+      "nothing in ZeroMind to export",
+    );
+  });
   it("asks as the signed-in agent for any other world", async () => {
     who.local.mockReturnValue(undefined);
     who.bearer.mockResolvedValue("ins_x");
