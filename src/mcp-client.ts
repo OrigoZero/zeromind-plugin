@@ -6,7 +6,7 @@
 // same credential and the same server every harness uses.
 
 import { fetch, type Dispatcher, type Response } from "undici";
-import { newDispatcher } from "./network.js";
+import { newDispatcher, reach } from "./network.js";
 import { VERSION } from "./zeromind-client.js";
 
 /** The protocol revision this client speaks. */
@@ -88,12 +88,14 @@ export class McpHttpClient {
   }
 
   private async post(body: unknown): Promise<Response> {
-    const res = await fetch(this.url, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify(body),
-      dispatcher: this.agent,
-    });
+    const res = await reach(this.url, () =>
+      fetch(this.url, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        dispatcher: this.agent,
+      }),
+    );
     if (res.status === 401) {
       throw new Error(
         `${this.url} rejected this machine's credential (401); run \`zeromind login\` or \`zeromind link\` and try again`,

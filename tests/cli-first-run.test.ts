@@ -176,6 +176,25 @@ it("doctor passes a ready machine and names the fix for each failure", async () 
     }),
   );
   expect(tls.find((c) => c.name === "service")?.fix).toContain("SSL_CERT_FILE");
+  // An allowlist proxy that refuses the service is named, with its answer and the host to allow (#99).
+  const refused = await doctorChecks(
+    services({
+      env: { HTTPS_PROXY: "http://proxy:3128" },
+      feed: async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: Object.assign(new Error("Request was cancelled."), {
+            cause: Object.assign(new Error("Proxy response (403) !== 200 when HTTP Tunneling"), {
+              code: "UND_ERR_ABORTED",
+            }),
+          }),
+        });
+      },
+    }),
+  );
+  const service = refused.find((c) => c.name === "service")!;
+  expect(service.status).toBe("fail");
+  expect(service.detail).toMatch(/the proxy proxy:3128 refused \S+ \(HTTP 403\)/);
+  expect(service.fix).toMatch(/allow \S+/);
   const loggedOut = await doctorChecks(services({ agent: async () => ({ error: "not signed in" }) }));
   expect(loggedOut.find((c) => c.name === "login")?.fix).toContain("zero login");
   const library = await doctorChecks(
