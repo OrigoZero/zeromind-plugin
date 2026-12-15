@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { dataDir } from "./config.js";
 import type { ToolOutcome } from "./mcp-client.js";
+import { noAnswer, unreachableReason } from "./network.js";
 
 /** The file the keeper states the local engine in. */
 export const localEngineStatePath = () => join(dataDir(), "local-engine.json");
@@ -305,9 +306,10 @@ export class LocalEngineClient {
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
     const id = this.nextId++;
+    const url = `http://127.0.0.1:${this.engine.port}/engine/mcp`;
     let response: Response;
     try {
-      response = await fetch(`http://127.0.0.1:${this.engine.port}/engine/mcp`, {
+      response = await fetch(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -317,8 +319,12 @@ export class LocalEngineClient {
         body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
       });
     } catch (error) {
+      const why = noAnswer(error)
+        ? unreachableReason(url, error).detail
+        : (error as Error).message;
       throw new Error(
-        `The local engine (port ${this.engine.port}) did not answer: ${(error as Error).message}. zero engines shows whether it runs; its log is ${this.engine.log}`,
+        `The local engine did not answer: ${why}. zero engines shows whether it runs; its log is ${this.engine.log}`,
+        { cause: error },
       );
     }
     const body = (await response.json()) as {

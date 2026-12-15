@@ -37,12 +37,12 @@ afterEach(() => {
 
 /**
  * A stand-in target, and a stand-in proxy that records each CONNECT. The proxy
- * tunnels a CONNECT for the host name `target.test` to the target, refuses
- * hosts in `refuse` with `403`, and drops every other tunnel without an
+ * tunnels a CONNECT for the host name `target.test` to the target, answers
+ * each host in `refuse` with its status, and drops every other tunnel without an
  * answer, the way a proxy that cannot reach a host does.
  */
 async function startProxy(
-  refuse: string[] = [],
+  refuse: Record<string, number> = {},
 ): Promise<{ servers: Server[]; url: string; targetPort: number; seen: string[] }> {
   const seen: string[] = [];
   const target = createServer((req, res) => res.end(`target saw ${req.url}`));
@@ -50,7 +50,7 @@ async function startProxy(
   proxy.on("connect", (req, client, head) => {
     seen.push(req.url ?? "");
     const [host, port] = (req.url ?? "").split(":");
-    if (refuse.includes(host)) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    if (refuse[host]) return client.end(`HTTP/1.1 ${refuse[host]} Refused\r\n\r\n`);
     if (host !== "target.test") return client.destroy();
     const upstream = connect(Number(port), "127.0.0.1", () => {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -181,7 +181,7 @@ it("prints no warning of its own when a proxy is named (#100)", async () => {
 });
 
 it("names the host a proxy refused, the proxy's answer, and what to allow (#99)", async () => {
-  const proxy = await startProxy(["origozero.test"]);
+  const proxy = await startProxy({ "origozero.test": 403, "auth.test": 407, "down.test": 502 });
   try {
     const env = { HTTPS_PROXY: proxy.url };
     const url = "https://origozero.test/engine/updates/releases.linux.json";
@@ -202,9 +202,76 @@ it("names the host a proxy refused, the proxy's answer, and what to allow (#99)"
       {},
     );
     expect(silent).toMatchObject({ kind: "no-answer", detail: "origozero.test did not answer (ECONNRESET)" });
+    const answered = async (host: string) =>
+      unreachableReason(
+        `https://${host}/`,
+        await fetch(`https://${host}/`, { dispatcher: newDispatcher(env), signal: AbortSignal.timeout(5000) }).then(
+          () => undefined,
+          (e: unknown) => e,
+        ),
+        env,
+      );
+    // A proxy that asks for credentials, or could not reach the host, is not an allowlist.
+    expect(await answered("auth.test")).toMatchObject({ kind: "credentials" });
+    expect((await answered("auth.test")).fix).toContain("HTTPS_PROXY=http://<user>:<password>@");
+    const down = await answered("down.test");
+    expect(down).toMatchObject({ kind: "no-answer" });
+    expect(down.detail).toContain("answered HTTP 502 for down.test");
+    expect(down.fix).not.toContain("allowlist: allow");
+    // A proxy named without a scheme is an HTTP proxy.
+    const bareEnv = { HTTPS_PROXY: proxy.url.replace("http://", "") };
+    const refusedBare = await fetch("https://origozero.test/", {
+      dispatcher: newDispatcher(bareEnv),
+      signal: AbortSignal.timeout(5000),
+    }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(unreachableReason("https://origozero.test/", refusedBare, bareEnv).kind).toBe("refused");
   } finally {
     for (const server of proxy.servers) server.close();
   }
+});
+
+it("a redirect the request refused is an answer, not a host that did not answer", async () => {
+  const redirect = createServer((_req, res) => {
+    res.writeHead(302, { location: "/elsewhere" });
+    res.end();
+  });
+  await new Promise<void>((ready) => redirect.listen(0, "127.0.0.1", ready));
+  try {
+    const url = `http://127.0.0.1:${(redirect.address() as { port: number }).port}/`;
+    const error = await fetch(url, { redirect: "error" }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(TypeError);
+    expect(noAnswer(error)).toBe(false);
+  } finally {
+    redirect.close();
+  }
+});
+
+it("a local engine that does not answer says why at once (#96)", async () => {
+  const dead = createServer();
+  await new Promise<void>((ready) => dead.listen(0, "127.0.0.1", ready));
+  const port = (dead.address() as { port: number }).port;
+  await new Promise<void>((closed) => dead.close(() => closed()));
+  const client = new LocalEngineClient({
+    name: "probe",
+    pid: process.pid,
+    keeper: process.pid,
+    port,
+    token: "t",
+    softwareRendering: true,
+    log: "/tmp/local-engine.log",
+    startedAt: "",
+  });
+  const started = Date.now();
+  await expect(client.callTool("execute", { code: "return 1" })).rejects.toThrow(
+    `The local engine did not answer: 127.0.0.1:${port} did not answer (ECONNREFUSED)`,
+  );
+  expect(Date.now() - started).toBeLessThan(2000);
 });
 
 it("decides which hosts go past the proxy", () => {
@@ -223,6 +290,12 @@ it("decides which hosts go past the proxy", () => {
   expect(past("http://110.0.0.5/", "0.0.5")).toBe(false);
   expect(past("http://[fd00::1]:80/", "fd00::1")).toBe(true);
   expect(isLoopback("128.0.0.1")).toBe(false);
+  expect(past("http://[::ffff:127.0.0.1]:8/")).toBe(true);
+  expect(past("http://[::ffff:128.0.0.1]:8/")).toBe(false);
+  expect(past("http://localhost.:8/")).toBe(true);
+  expect(past("http://10.2.3.4/", "10.0.0.0/8")).toBe(true);
+  expect(past("http://11.2.3.4/", "10.0.0.0/8")).toBe(false);
+  expect(past("http://172.17.0.9/", "localhost,172.16.0.0/12")).toBe(true);
 });
 
 it("adds a named certificate bundle to the built-in authorities and keeps verification", () => {

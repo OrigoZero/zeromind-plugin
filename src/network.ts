@@ -27,11 +27,13 @@ function named(env: NodeJS.ProcessEnv, ...names: string[]): string | undefined {
 /** The proxy a request to `protocol` goes through: `HTTPS_PROXY` (or `HTTP_PROXY`) for https, `HTTP_PROXY` for http. */
 export function proxyFor(protocol: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const http = named(env, "HTTP_PROXY", "http_proxy");
-  return protocol === "https:" ? (named(env, "HTTPS_PROXY", "https_proxy") ?? http) : http;
+  const proxy = protocol === "https:" ? (named(env, "HTTPS_PROXY", "https_proxy") ?? http) : http;
+  // `proxy:3128` with no scheme, as curl and Go accept it, is an HTTP proxy.
+  return proxy && !/^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? `http://${proxy}` : proxy;
 }
 
 /** A host name without the brackets an IPv6 literal carries in a URL, lowercased. */
-const bare = (host: string) => host.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+const bare = (host: string) => host.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").toLowerCase();
 
 /**
  * Whether `hostname` is this computer: `localhost` and its subdomains, the
@@ -41,8 +43,24 @@ export function isLoopback(hostname: string): boolean {
   const host = bare(hostname);
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (isIP(host) === 4) return host.startsWith("127.");
-  if (isIP(host) === 6) return host === "::1" || /^::ffff:127\./.test(host);
+  if (isIP(host) === 6) {
+    if (host === "::1" || /^::ffff:127\./.test(host)) return true;
+    // An IPv4-mapped address as a URL states it: ::ffff:7f00:1 is 127.0.0.1.
+    const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host);
+    return mapped !== null && parseInt(mapped[1], 16) >> 8 === 127;
+  }
   return false;
+}
+
+/** Whether IPv4 address `host` lies in the range `cidr` (`10.0.0.0/8`). */
+function inIPv4Range(host: string, cidr: string): boolean {
+  const [network, bits] = cidr.split("/");
+  const width = Number(bits);
+  if (isIP(host) !== 4 || isIP(network) !== 4 || !Number.isInteger(width) || width < 0 || width > 32)
+    return false;
+  const value = (ip: string) => ip.split(".").reduce((n, part) => n * 256 + Number(part), 0);
+  const size = 2 ** (32 - width);
+  return Math.floor(value(host) / size) === Math.floor(value(network) / size);
 }
 
 /** A `NO_PROXY` entry's host and port: `host`, `host:port`, `[v6]:port`, or a bare IPv6 address. */
@@ -68,6 +86,10 @@ export function bypassesProxy(url: URL, noProxy: string | undefined): boolean {
     const entry = raw.trim().toLowerCase();
     if (!entry) continue;
     if (entry === "*") return true;
+    if (entry.includes("/")) {
+      if (inIPv4Range(host, entry)) return true;
+      continue;
+    }
     const { name: given, port: only } = noProxyEntry(entry);
     const name = bare(given).replace(/^\*?\./, "");
     if (only && only !== port) continue;
@@ -222,18 +244,24 @@ export function unreachableReason(
     ? undefined
     : proxyFor(target.protocol, env);
   const via = proxy ? hostOf(proxy) : undefined;
-  const status = /Proxy response \((\d+)\)/.exec(said)?.[1];
-  if (via && status)
+  const status = /Proxy response \((\d+)\)/.exec(said)?.[1] ?? /\((407)\)/.exec(said)?.[1];
+  if (via && status === "407")
+    return {
+      kind: "credentials",
+      detail: `the proxy ${via} asks for credentials for ${host} (HTTP 407)`,
+      fix: "Name them in the proxy variable: HTTPS_PROXY=http://<user>:<password>@<proxy>:<port>.",
+    };
+  if (via && (status === "403" || status === "451"))
     return {
       kind: "refused",
       detail: `the proxy ${via} refused ${host} (HTTP ${status})`,
       fix: `This network passes only the hosts on its allowlist: allow ${target.hostname} (on a cloud agent, add it to the environment's allowed domains).`,
     };
-  if (via && /\(407\)/.test(said))
+  if (via && status)
     return {
-      kind: "credentials",
-      detail: `the proxy ${via} asks for credentials for ${host} (HTTP 407)`,
-      fix: "Name them in the proxy variable: HTTPS_PROXY=http://<user>:<password>@<proxy>:<port>.",
+      kind: "no-answer",
+      detail: `the proxy ${via} answered HTTP ${status} for ${host}`,
+      fix: `The proxy could not complete the connection: retry, and if it persists, check that ${target.hostname} is reachable from the proxy and allowed on this network.`,
     };
   const certificate = codes.find((code) => /CERT|SELF_SIGNED|UNABLE_TO|ISSUER/.test(code));
   if (certificate)
@@ -268,7 +296,9 @@ export function describeUnreachable(url: string | URL, error: unknown): string {
 
 /** Whether `error` is a request that got no answer, as `fetch` reports one. */
 export function noAnswer(error: unknown): boolean {
-  return error instanceof TypeError && error.message === "fetch failed";
+  if (!(error instanceof TypeError) || error.message !== "fetch failed") return false;
+  // A redirect the request refused is the host answering.
+  return !causeChain(error).messages.some((message) => /redirect/i.test(message));
 }
 
 /**
