@@ -101,7 +101,7 @@ it.skipIf(process.platform !== "linux")(
       ).toBe(join(work, ".zero"));
       expect(env.ZERO_DATA_DIR).toBe(join(work, ".zero"));
       expect(env.MESA_SHADER_CACHE_DIR).toBe(join(work, ".zero", "mesa-shader-cache"));
-    expect(env.ZERO_BLOB_CACHE_DIR).toBe(join(work, ".zero", "blob_cache"));
+      expect(env.ZERO_BLOB_CACHE_DIR).toBe(join(work, ".zero", "blob_cache"));
     }
     expect(said).toHaveLength(1);
     expect(said[0]).toContain(`${HOME_DATA} is held in memory (tmpfs)`);
@@ -116,5 +116,53 @@ it.skipIf(process.platform !== "linux")(
     const mesa: NodeJS.ProcessEnv = { MESA_SHADER_CACHE_DIR: "/cache/mesa" };
     useDurableDataRoot(HOME_DATA, config, () => {}, mesa, work, machine);
     expect(mesa.MESA_SHADER_CACHE_DIR).toBe("/cache/mesa");
+  },
+);
+
+it("reads a mount point named in UTF-8 and escaped byte by byte", () => {
+  const mounts = parseMountinfo("31 24 259:3 / /mnt/p\\303\\244iv\\303\\244 rw - ext4 /dev/vdd rw");
+  expect(mounts[0].mountPoint).toBe("/mnt/päivä");
+});
+
+it.skipIf(process.platform !== "linux")(
+  "chooses again when the kept folder is no longer a writable disk, and says when no disk can be used",
+  () => {
+    const work = join(dir, "work");
+    const other = join(dir, "other");
+    const config = join(dir, "config");
+    let table = [`1 0 0:1 / / rw - tmpfs tmpfs rw`, `2 1 259:1 / ${work} rw - ext4 /dev/vdb rw`];
+    const machine = () =>
+      services({
+        mounts: () => parseMountinfo(table.join("\n")),
+        writable: () => true,
+        isDirectory: (p) => existsSync(p),
+      });
+    expect(useDurableDataRoot(HOME_DATA, config, () => {}, {}, join(work, "g"), machine())).toBe(
+      join(work, ".zero"),
+    );
+    // The work disk is gone (its folder now sits in memory); another disk is chosen.
+    table = [`1 0 0:1 / / rw - tmpfs tmpfs rw`, `3 1 259:2 / ${other} rw - xfs /dev/vdc rw`];
+    const said: string[] = [];
+    expect(
+      useDurableDataRoot(HOME_DATA, config, (l) => said.push(l), {}, join(other, "g"), machine()),
+    ).toBe(join(other, ".zero"));
+    expect(said[0]).toContain(join(other, ".zero"));
+    // No disk at all, and nothing kept: said once that memory is used.
+    const none: string[] = [];
+    const env: NodeJS.ProcessEnv = {};
+    expect(
+      useDurableDataRoot(
+        HOME_DATA,
+        join(dir, "fresh"),
+        (l) => none.push(l),
+        env,
+        "/",
+        services({
+          mounts: () => parseMountinfo(`1 0 0:1 / / rw - tmpfs tmpfs rw`),
+        }),
+      ),
+    ).toBeUndefined();
+    expect(none[0]).toContain("no disk here can be written to");
+    expect(env.ZERO_DATA_DIR).toBeUndefined();
   },
 );

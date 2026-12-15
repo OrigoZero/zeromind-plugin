@@ -10,6 +10,8 @@ import {
   constants,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   statSync,
   statfsSync,
   writeFileSync,
@@ -45,14 +47,42 @@ const KERNEL = new Set([
 /** One mount: where it is and what file system it holds. */
 export type Mount = { mountPoint: string; fsType: string };
 
+/** A mount table path, whose spaces and other bytes are written as octal escapes (`\040`), as UTF-8 text. */
+function unescapeMountPath(field: string | undefined): string | undefined {
+  if (field === undefined) return undefined;
+  const bytes: number[] = [];
+  for (let i = 0; i < field.length; i++) {
+    const escape = /^\\([0-7]{3})/.exec(field.slice(i));
+    if (escape) {
+      bytes.push(parseInt(escape[1], 8));
+      i += 3;
+    } else bytes.push(...Buffer.from(field[i], "utf8"));
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/** `path` with its links followed, as far as it exists. */
+function real(path: string): string {
+  let at = resolve(path);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync(at), ...rest.reverse());
+    } catch {
+      const parent = dirname(at);
+      if (parent === at) return resolve(path);
+      rest.push(at.slice(parent.length).replace(/^[\\/]/, ""));
+      at = parent;
+    }
+  }
+}
+
 /** The mounts `/proc/self/mountinfo` lists (`mountinfo`'s text, or this process's). */
 export function parseMountinfo(text: string): Mount[] {
   return text.split("\n").flatMap((line) => {
     const [left, right] = line.split(" - ");
     if (!right) return [];
-    const mountPoint = left
-      .split(" ")[4]
-      ?.replace(/\\(\d{3})/g, (_m, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+    const mountPoint = unescapeMountPath(left.split(" ")[4]);
     const fsType = right.split(" ")[0];
     return mountPoint && fsType ? [{ mountPoint, fsType }] : [];
   });
@@ -60,7 +90,7 @@ export function parseMountinfo(text: string): Mount[] {
 
 /** The mount that holds `path`: the one whose mount point is the longest prefix of it. */
 export function mountOf(path: string, mounts: Mount[]): Mount | undefined {
-  const target = resolve(path);
+  const target = real(path);
   let best: Mount | undefined;
   for (const mount of mounts) {
     const point = mount.mountPoint;
@@ -184,27 +214,60 @@ export function useDurableDataRoot(
   services: DurableServices = machine,
 ): string | undefined {
   if (env.ZERO_DATA_DIR || process.platform !== "linux") return undefined;
-  try {
-    const kept = JSON.parse(readFileSync(choicePath(configDir), "utf8")) as { root?: string };
-    if (kept.root && services.isDirectory(kept.root)) return use(kept.root, env);
-  } catch {
-    /* No choice written yet. */
+  const mounts = services.mounts();
+  const durable = (root: string) => {
+    const mount = mountOf(root, mounts);
+    return (
+      mount !== undefined &&
+      !IN_MEMORY.has(mount.fsType) &&
+      services.isDirectory(root) &&
+      services.writable(root)
+    );
+  };
+  const kept = readChoice(configDir);
+  // A choice is kept while its folder is still on a disk this user can write to.
+  if (kept && durable(kept)) return use(kept, env);
+  const choice = chooseDurableRoot(defaultRoot, cwd, { ...services, mounts: () => mounts });
+  if (!choice) {
+    const home = mountOf(defaultRoot, mounts);
+    if (home && IN_MEMORY.has(home.fsType) && !kept)
+      say(
+        `${defaultRoot} is held in memory (${home.fsType}) and no disk here can be written to, so the engine and your games use memory. ZERO_DATA_DIR chooses a folder.`,
+      );
+    return undefined;
   }
-  const choice = chooseDurableRoot(defaultRoot, cwd, services);
-  if (!choice) return undefined;
   try {
     mkdirSync(choice.root, { recursive: true });
     mkdirSync(dirname(choicePath(configDir)), { recursive: true });
+    // Written whole and renamed into place, so another command never reads half of it.
+    const pending = `${choicePath(configDir)}.${process.pid}`;
     writeFileSync(
-      choicePath(configDir),
+      pending,
       JSON.stringify({ root: choice.root, from: choice.from }, null, 2) + "\n",
     );
+    renameSync(pending, choicePath(configDir));
+  } catch (error) {
+    say(
+      `${defaultRoot} is held in memory (${choice.fsType}), and ${choice.root} could not be made (${(error as Error).message}), so the engine and your games use memory. ZERO_DATA_DIR chooses a folder.`,
+    );
+    return undefined;
+  }
+  // Two commands started at once may each choose; the file names the one both use.
+  const root = readChoice(configDir) ?? choice.root;
+  use(root, env);
+  say(
+    `${choice.from} is held in memory (${choice.fsType}), so the engine, its library and your games are kept on disk in ${root}. ZERO_DATA_DIR chooses another folder.`,
+  );
+  return root;
+}
+
+/** The data root written down before, if any. */
+function readChoice(configDir: string): string | undefined {
+  try {
+    const root = (JSON.parse(readFileSync(choicePath(configDir), "utf8")) as { root?: unknown })
+      .root;
+    return typeof root === "string" && root ? root : undefined;
   } catch {
     return undefined;
   }
-  use(choice.root, env);
-  say(
-    `${choice.from} is held in memory (${choice.fsType}), so the engine, its library and your games are kept on disk in ${choice.root}. ZERO_DATA_DIR chooses another folder.`,
-  );
-  return choice.root;
 }
