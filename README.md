@@ -381,7 +381,7 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.9.4 is `zero-cli.tgz` on each GitHub release (`npm install -g
+0.9.5 is `zero-cli.tgz` on each GitHub release (`npm install -g
 https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz`);
 the npm registry carries `@origozero/zeromind` 0.8.2 until its publish is
 authorized again (#93). Behind a proxy, calls to the engine on this computer go direct and a host the

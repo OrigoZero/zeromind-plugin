@@ -1,5 +1,5 @@
 name: zeromind
-version: 0.9.4
+version: 0.9.5
 schema: v1
 
 type: streamable-http
