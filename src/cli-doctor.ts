@@ -17,6 +17,9 @@ export type DoctorServices = {
   platform: NodeJS.Platform;
   arch: string;
   env: NodeJS.ProcessEnv;
+  /** This machine's C library (Linux), and its `/etc/os-release`. */
+  cLibrary: { glibc: string | undefined };
+  osRelease: string;
   /** The release feed of this platform, fetched. */
   feed: (url: string) => Promise<{ ok: boolean; status: number; latest?: string }>;
   /** The signed-in agent, or why there is none. */
@@ -64,6 +67,27 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
       fix: "The engine runs on Linux x64, macOS arm64 and Windows x64. On another machine, open worlds in a browser at https://origozero.ai.",
     });
   }
+  // An engine this machine's C library cannot start is not installed or checked.
+  let engineRuns = true;
+  if (channel === "linux") {
+    const { cLibraryProblem, LINUX_ENGINE_GLIBC } = await import("./c-library.js");
+    const problem = cLibraryProblem(services.cLibrary, services.osRelease);
+    if (problem) {
+      const [detail, ...fix] = problem.split(/(?<=\.) /);
+      add({
+        name: "c library",
+        status: "fail",
+        detail: detail.replace(/\.$/, ""),
+        fix: fix.join(" "),
+      });
+      engineRuns = false;
+    } else
+      add({
+        name: "c library",
+        status: "ok",
+        detail: `glibc ${services.cLibrary.glibc} (the engine needs ${LINUX_ENGINE_GLIBC} or newer)`,
+      });
+  }
   const base = issuer();
   if (channel) {
     const url = `${base}/engine/updates/releases.${channel}.json`;
@@ -99,7 +123,7 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
           fix: "Run zero login (zero login --no-browser on a remote machine) and approve the code.",
         },
   );
-  if (!channel) return checks;
+  if (!channel || !engineRuns) return checks;
   const installed = await services.installed();
   if (!installed) {
     add({
@@ -161,12 +185,16 @@ export function formatChecks(checks: Check[]): string {
 /** The real machine's services. */
 export async function machineServices(): Promise<DoctorServices> {
   const { installedEngine } = await import("./engine-install.js");
+  const { machineCLibrary } = await import("./c-library.js");
+  const { readOsRelease } = await import("./runtime-libraries.js");
   const { checkHeadlessRenderer, engineEnvironment } = await import("./engine-launch.js");
   return {
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,
     env: process.env,
+    cLibrary: machineCLibrary(),
+    osRelease: readOsRelease(),
     feed: async (url) => {
       const response = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: "error" });
       if (!response.ok) return { ok: false, status: response.status };

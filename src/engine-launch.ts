@@ -13,6 +13,7 @@ import { openWithPlatform } from "./cli-open.js";
 import { executeAndWait } from "./engine-execution.js";
 import { forgetEngine, recordEngine, updateEngine } from "./engine-registry.js";
 import { describeMissingLibrary, missingSharedLibrary } from "./runtime-libraries.js";
+import { assertEngineRunsHere } from "./c-library.js";
 
 type Session = {
   session_id: string;
@@ -232,6 +233,7 @@ export async function launchableEngine(
   log: (line: string) => void,
 ): Promise<string> {
   if (explicit ?? process.env.ZERO_ENGINE_BIN) return (await findEngine(explicit))!;
+  assertEngineRunsHere();
   try {
     return (await installEngine({ log })).binary;
   } catch (error) {

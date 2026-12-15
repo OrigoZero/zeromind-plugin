@@ -26,6 +26,7 @@ import { cacheDir, dataDir } from "./config.js";
 import { runningEngines } from "./engine-registry.js";
 import { issuer } from "./zeromind-client.js";
 import { checkedEndpoint } from "./endpoint.js";
+import { assertEngineRunsHere } from "./c-library.js";
 
 type Asset = {
   PackageId: string;
@@ -344,6 +345,8 @@ export async function installEngine(
 ): Promise<EngineInstall> {
   const log = options.log ?? ((s) => process.stderr.write(s + "\n"));
   const channel = platformChannel(options.platform, options.arch);
+  // An engine for this machine that its C library cannot start is not downloaded.
+  if (options.platform === undefined) assertEngineRunsHere();
   const root = engineRoot();
   await mkdir(root, { recursive: true });
   const releaseLock = await lock(root, { stale: 120000, update: 10000 });

@@ -25,6 +25,12 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
     );
   const command = (args: string[]): Command =>
     root ? { program: "apt-get", args } : { program: "sudo", args: ["-n", "apt-get", ...args] };
+  // Ubuntu 24.04 and Debian 13 renamed the libraries the 64-bit time move
+  // rebuilt (libssl3t64, libasound2t64); the releases before them keep the old names.
+  const version = Number(/^VERSION_ID=["']?([0-9.]+)/m.exec(release)?.[1] ?? NaN);
+  const id = values.get("ID");
+  const t64 = !((id === "ubuntu" && version < 24.04) || (id === "debian" && version < 13));
+  const suffix = t64 ? "t64" : "";
   return [
     command(["update"]),
     command([
@@ -34,10 +40,10 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
       "ca-certificates",
       "libstdc++6",
       "libgcc-s1",
-      "libssl3t64",
+      `libssl3${suffix}`,
       "libudev1",
       "libdbus-1-3",
-      "libasound2t64",
+      `libasound2${suffix}`,
       "libvulkan1",
       "mesa-vulkan-drivers",
     ]),
@@ -62,7 +68,7 @@ async function run(command: Command, log: (line: string) => void): Promise<void>
         ? resolve()
         : reject(
             new Error(
-              `CPU-driver setup stopped (${code ?? signal}). Run with root access or noninteractive sudo, then retry zero engine install --software-rendering.`,
+              `CPU-driver setup stopped: ${[command.program, ...command.args].join(" ")} ended with ${code ?? signal}; its output is above.`,
             ),
           ),
     );
