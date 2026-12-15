@@ -56,7 +56,7 @@ const nextSteps = (world: string) =>
   [
     `Next:`,
     `  zero run 'return 1 + 1'            run Luau in "${world}"`,
-    `  zero capture -o shot.png           see what the engine renders`,
+    `  zero capture -o shot.png           see what the engine renders; attach the image to your reply`,
     `  zero guide                         read the engine's guides`,
     `  zero publish -m "first version"    commit, push and share it`,
   ].join("\n");
