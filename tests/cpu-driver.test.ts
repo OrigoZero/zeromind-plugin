@@ -23,6 +23,7 @@ const saved = { ...process.env };
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "zero-cpu-driver-"));
   process.env.ZEROMIND_CONFIG_DIR = dir;
+  process.env.ZERO_DATA_DIR = dir;
   delete process.env.VK_ADD_DRIVER_FILES;
 });
 

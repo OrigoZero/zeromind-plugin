@@ -2,9 +2,9 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { cacheDir } from "./config.js";
+import { cacheDir, dataDir } from "./config.js";
 import { request } from "./network.js";
 
 /**
@@ -22,7 +22,7 @@ import { request } from "./network.js";
  */
 
 /** Where the user-space driver lives. */
-export const cpuDriverRoot = () => join(cacheDir(), "cpu-driver");
+export const cpuDriverRoot = () => join(dataDir(), "cpu-driver");
 
 /** The ICD manifest of the user-space driver. */
 export const cpuDriverManifest = () => join(cpuDriverRoot(), "lvp_icd.json");
@@ -173,6 +173,11 @@ export async function installUserCpuDriver(overrides: Partial<typeof defaults> =
     await writeFile(manifest, icdManifest(library));
     await rename(manifest, cpuDriverManifest());
     services.log(`CPU Vulkan driver ready: ${library}`);
+    // A driver the CLI unpacked beside its settings before it moved to the
+    // data root is no longer read; its place is given back.
+    const legacy = join(cacheDir(), "cpu-driver");
+    if (services.root === defaults.root && resolve(legacy) !== resolve(root))
+      await rm(legacy, { recursive: true, force: true });
     return cpuDriverManifest();
   } finally {
     await rm(work, { recursive: true, force: true });
