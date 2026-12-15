@@ -154,7 +154,7 @@ export type LocalStartOptions = {
   world?: string;
   /** The `ses_` the engine connects to `world` with, handed over in its environment. */
   userToken?: string;
-  /** How a new `world` starts when this boot first seeds it (`--world-start`), where the engine takes it. */
+  /** How a new `world` starts when this boot first seeds it, or how the offline session starts (`--world-start`), where the engine takes it. */
   worldStart?: string;
   /** How long to wait for the engine to serve; its first boot downloads the built-in library. */
   waitMs?: number;
@@ -185,7 +185,7 @@ async function launch(
   const args = [
     "--subclient",
     ...(options.world ? ["--world-guid", options.world] : ["--offline"]),
-    ...(options.world && options.worldStart ? ["--world-start", options.worldStart] : []),
+    ...(options.worldStart ? ["--world-start", options.worldStart] : []),
     "--headless",
     "--headless-width",
     String(options.width),

@@ -259,15 +259,10 @@ export async function newLocalEngine(
         width: options.width ?? (softwareRendering ? 640 : 1280),
         height: options.height ?? (softwareRendering ? 360 : 720),
         idleMinutes,
-        ...(live
-          ? {
-              world: live.world.guid,
-              userToken: live.userToken,
-              // An agent builds its game from nothing: the world starts empty,
-              // which also loads fastest on a CPU renderer.
-              ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
-            }
-          : {}),
+        // An agent builds its game from nothing: the world, or the offline
+        // session, starts empty, which also loads fastest on a CPU renderer.
+        ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
+        ...(live ? { world: live.world.guid, userToken: live.userToken } : {}),
       },
       live ? { ...engineEnvironment(), [LAUNCHER_SECRET_ENV]: launcherSecret } : engineEnvironment(),
       log,
@@ -305,6 +300,8 @@ export async function newLocalEngine(
       `${(error as Error).message}\nThe world "${live.world.name}" (${live.world.guid}) was made in ZeroMind as this computer's guest; zero new "${options.name}" --offline starts an engine with no world instead.`,
     );
   }
+  const drawn = await drawFirstFrame(engine, log);
+  const firstFrames = drawn ? "" : " Its first frames can take a minute on a CPU renderer.";
   if (live)
     return {
       world: { guid: live.world.guid, name: live.world.name, guest: true, expires_at: live.expiresAt },
@@ -313,7 +310,7 @@ export async function newLocalEngine(
         rendering: softwareRendering ? "cpu" : "gpu",
         log: engine.log,
       },
-      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}. Its first frames can take a minute on a CPU renderer. zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
+      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}.${firstFrames} zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
     };
   return {
     world: { name: options.name, local: true },
@@ -323,8 +320,43 @@ export async function newLocalEngine(
       rendering: softwareRendering ? "cpu" : "gpu",
       log: engine.log,
     },
-    note: "This engine runs on this computer with no sign-in. Its first frames can take a minute on a CPU renderer. Publishing needs zero login.",
+    note: `This engine runs on this computer with no sign-in.${firstFrames} Publishing needs zero login.`,
   };
+}
+
+/**
+ * Draw the new engine's first frame, so the shaders that frame needs are
+ * compiled (on a CPU renderer, the slow part of a first frame) before
+ * `zero new` returns and the agent's first capture is quick. A capture asked
+ * before the world's scene is in is refused at once, so it is asked again
+ * until one is drawn. Answers whether a frame was drawn; a frame that is not
+ * drawn within `waitMs` is left to the first capture.
+ */
+export async function drawFirstFrame(
+  engine: LocalEngine,
+  log: (line: string) => void,
+  waitMs = 300_000,
+): Promise<boolean> {
+  const client = new LocalEngineClient(engine);
+  log("Drawing the first frame, so the first capture is quick.");
+  const deadline = Date.now() + waitMs;
+  let last = "";
+  for (;;) {
+    const asked = Date.now();
+    try {
+      // What `zero capture` asks with no options, so its views and passes are the ones built.
+      const answer = await client.callTool("capture", {});
+      if (!answer.isError) return true;
+      last = answer.text.split("\n")[0];
+    } catch (error) {
+      last = (error as Error).message.split("\n")[0];
+    }
+    if (Date.now() >= deadline) {
+      log(`The first frame was not drawn within ${Math.round(waitMs / 1000)} s (${last}); the first capture draws it.`);
+      return false;
+    }
+    if (Date.now() - asked < 1_000) await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
 }
 
 /** What a capture's line asks of an agent: the person it works for sees the game only through the pictures it sends. */
