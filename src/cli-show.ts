@@ -413,7 +413,7 @@ export async function readLogs(
     }
     // An engine that does not answer leaves its process log, which holds what
     // it wrote before it stopped.
-    const tail = await logTail(local.log ?? localEngineLogPath(), options.lines);
+    const tail = await logTail(local.log ?? localEngineLogPath(local.id), options.lines);
     return `(the engine did not answer; the last lines of its process log ${local.log}:)\n${tail}`;
   }
   const page = (await useTool(client, "logs", "tail", [

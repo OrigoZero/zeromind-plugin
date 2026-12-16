@@ -28,6 +28,11 @@ const run = async (): Promise<void> => {
     await runEngineCli(argv.slice(1));
     return;
   }
+  if (command === "update") {
+    const { runUpdateCli } = await import("./engine-install.js");
+    await runUpdateCli(argv.slice(1));
+    return;
+  }
   if (command === "doctor") {
     const { runDoctorCli } = await import("./cli-doctor.js");
     await runDoctorCli(argv.slice(1));
@@ -44,6 +49,7 @@ const run = async (): Promise<void> => {
       "--help",
       "-h",
       "--context",
+      "--engine",
       "login",
       "whoami",
       "logout",

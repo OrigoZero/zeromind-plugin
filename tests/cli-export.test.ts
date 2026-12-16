@@ -13,7 +13,10 @@ vi.mock("../src/zeromind-client.js", () => ({
   issuer: () => "https://origozero.example",
 }));
 vi.mock("../src/network.js", () => ({ request: net.request }));
-vi.mock("../src/local-engine.js", () => ({ runningLocalEngine: who.local }));
+vi.mock("../src/local-engine.js", async (original) => ({
+  ...(await original<typeof import("../src/local-engine.js")>()),
+  chooseLocalEngine: who.local,
+}));
 vi.mock("../src/guest.js", () => ({ storedGuest: who.guest }));
 vi.mock("../src/cli-agent.js", () => ({ cliBearer: who.bearer }));
 

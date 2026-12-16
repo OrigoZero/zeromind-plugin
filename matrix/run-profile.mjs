@@ -183,7 +183,11 @@ async function main() {
   for (const phase of phases) {
     const name = client(phase);
     say(`phase ${phase}: running the path (${cores} cores, ${result.machine.memoryMiB} MiB, ${net.mode}${net.tls === "intercept" ? ", TLS opened" : ""})`);
-    const path = spawnSync(podman, ["exec", "--user", user, "-w", "/workspace", "-e", `PHASE=${phase}`,
+    // After an image update the computer lost what was installed on it: the reopen says what it put back.
+    const repair = phase !== "first" && profile.imageUpdate && profile.user !== "nonroot" ? ["-e", "EXPECT_REPAIR=1"] : [];
+    // Where an image update keeps only the home folder, the agent works there, as the platform's agent does.
+    const work = profile.imageUpdate ? home : "/workspace";
+    const path = spawnSync(podman, ["exec", "--user", user, "-w", work, "-e", `PHASE=${phase}`, ...repair,
       "-e", `CLI=${/^https?:/.test(cli) ? cli : "/cli/zero-cli.tgz"}`,
       ...(profile.tmpfs?.limitMiB ? ["-e", `TMPFS_LIMIT_MB=${profile.tmpfs.limitMiB}`] : []), name, "bash", "/usr/local/bin/zero-matrix-path"],
       { encoding: "utf8", timeout: PHASE_BUDGET_MS, maxBuffer: 16 << 20 });
@@ -229,8 +233,10 @@ async function main() {
 function judge() {
   const failed = result.steps.find((s) => !s.ok);
   const order = (phase) =>
-    (phase === "first" ? ["install"] : [])
-      .concat(["new", "run", "capture", "play", "capture-play", "input", "record", "status", "logs", "describe", "close"])
+    (phase === "first" ? ["install", "new"] : ["reopen"].concat(profile.user !== "nonroot" ? ["repair"] : []))
+      .concat(["run", "capture", "play", "capture-play", "input", "record", "status", "logs", "describe"])
+      .concat(phase === "first" ? [] : ["second", "engine-list", "update"])
+      .concat(["close"])
       .concat(profile.tmpfs?.limitMiB ? ["tmpfs-use"] : []);
   // A capture must show something: more than one colour, and no one colour over 99.9 % of it.
   for (const step of result.steps.filter((s) => s.ok && s.step.startsWith("capture"))) {

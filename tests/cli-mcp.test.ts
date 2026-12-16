@@ -100,11 +100,12 @@ it("zero mcp lists and calls the local engine's tools over stdio, a capture answ
   const port = (server.address() as { port: number }).port;
   const data = join(dir, "data");
   const config = join(dir, "config");
-  mkdirSync(data, { recursive: true });
+  mkdirSync(join(data, "local-engines", "mine"), { recursive: true });
   mkdirSync(config, { recursive: true });
   writeFileSync(
-    join(data, "local-engine.json"),
+    join(data, "local-engines", "mine", "state.json"),
     JSON.stringify({
+      id: "mine",
       name: "Mine",
       pid: process.pid,
       keeper: process.pid,

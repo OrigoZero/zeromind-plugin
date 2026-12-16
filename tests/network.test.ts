@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -17,6 +17,17 @@ import {
 } from "../src/network.js";
 import { LocalEngineClient } from "../src/local-engine.js";
 import { describeRendererCheckFailure, launchableEngine } from "../src/engine-launch.js";
+
+// An engine start checks this computer and puts back what the engine lacks;
+// here it is counted, so no test runs the system's package manager.
+const repairs = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../src/runtime-repair.js", async (original) => ({
+  ...(await original<typeof import("../src/runtime-repair.js")>()),
+  repairRuntime: async () => {
+    repairs.count++;
+    return undefined;
+  },
+}));
 
 let dir: string;
 const saved: Record<string, string | undefined> = {};
@@ -269,7 +280,7 @@ it("a local engine that does not answer says why at once (#96)", async () => {
   });
   const started = Date.now();
   await expect(client.callTool("execute", { code: "return 1" })).rejects.toThrow(
-    `The local engine did not answer: 127.0.0.1:${port} did not answer (ECONNREFUSED)`,
+    `The local engine "probe" did not answer: 127.0.0.1:${port} did not answer (ECONNREFUSED)`,
   );
   expect(Date.now() - started).toBeLessThan(2000);
 });
@@ -318,11 +329,14 @@ it("launches the installed engine, naming why, when the release feed cannot be r
     join(process.env.ZERO_ENGINE_DIR, "current.json"),
     JSON.stringify({ binary: process.execPath, version: "0.0.1", platform: "test", sha256: "00" }),
   );
+  repairs.count = 0;
   for (let round = 0; round < 2; round++) {
     const lines: string[] = [];
     expect(await launchableEngine(undefined, (line) => lines.push(line))).toBe(process.execPath);
     expect(lines.join("\n")).toMatch(/Could not check for a newer engine \(.+\); launching the installed 0\.0\.1\./);
   }
+  // Each start checked what the engine needs from this computer.
+  expect(repairs.count).toBe(2);
 });
 
 it("names the glibc an engine needs when the loader refuses it", () => {

@@ -4,6 +4,7 @@
 // context, so none needs `--context`.
 
 import { readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { McpHttpClient, type ToolOutcome } from "./mcp-client.js";
@@ -12,7 +13,16 @@ import { conversationId } from "./cli-state.js";
 import { remoteUrl } from "./server-spec.js";
 import { executeAndWait } from "./engine-execution.js";
 import { issuer } from "./zeromind-client.js";
-import { LocalEngineClient, runningLocalEngine, type LocalEngine } from "./local-engine.js";
+import {
+  LocalEngineClient,
+  chooseLocalEngine,
+  engineFlag,
+  localEngineNamed,
+  reopenCommand,
+  runningLocalEngines,
+  stoppedLocalEngines,
+  type LocalEngine,
+} from "./local-engine.js";
 
 /** The commands this module runs. */
 export const FIRST_RUN_COMMANDS = ["new", "run", "capture", "publish", "guide"] as const;
@@ -26,7 +36,11 @@ export const FIRST_RUN_HELP = `zero new "<name>"                         create 
   --software-rendering                   render on the CPU (chosen, and set up on Linux, when no GPU renderer works)
   --window                               open a window instead of a headless engine
   --width <pixels> --height <pixels>     headless framebuffer size
-  --idle-minutes <minutes>               stop the engine after this long with no call (default 90, 0 never)
+  --idle-minutes <minutes>               stop the engine after this long with no call (default 60, 0 never)
+  --dir <folder>                         keep the game in this folder (default: a folder named after the game
+                                         here); zero open <folder> brings it back after its engine stops
+zero --engine "<name>" <command>          reach the engine of the game "<name>" when several run on this computer
+                                         (ZERO_ENGINE=<name> does the same for every command of a shell)
 zero run '<luau>'                         run Luau in the engine and print what it returns
 zero run <file.luau> | -f <file> | -      run a file, or the Luau on stdin
   --json                                 print the whole answer, logs included, as JSON
@@ -88,6 +102,8 @@ export function rendererUnavailable(error: unknown): boolean {
 
 export type NewOptions = {
   name: string;
+  /** The folder the game is kept in. */
+  dir?: string;
   offline?: boolean;
   softwareRendering?: boolean;
   window?: boolean;
@@ -103,6 +119,7 @@ export function parseNew(args: string[]): NewOptions {
     if (a === "--software-rendering") options.softwareRendering = true;
     else if (a === "--offline") options.offline = true;
     else if (a === "--window") options.window = true;
+    else if (a === "--dir") options.dir = required(args, ++i, a);
     else if (a === "--width" || a === "--height" || a === "--idle-minutes") {
       const n = Number(required(args, ++i, a));
       const least = a === "--idle-minutes" ? 0 : 1;
@@ -114,7 +131,7 @@ export function parseNew(args: string[]): NewOptions {
     } else if (!a.startsWith("-") && options.name === undefined) options.name = a;
     else
       throw new Error(
-        `Unexpected argument: ${a}\nUsage: zero new "<name>" [--software-rendering] [--window]`,
+        `Unexpected argument: ${a}\nUsage: zero new "<name>" [--dir <folder>] [--software-rendering] [--window]`,
       );
   }
   if (!options.name?.trim()) throw new Error('Usage: zero new "<name>": name the world to create');
@@ -202,27 +219,44 @@ export async function newWorld(
 /** An engine started on a world in ZeroMind that it could not load. */
 export class WorldLoadFailed extends Error {}
 
-/** Install (when needed) and start an engine on this computer that needs no sign-in. */
+/** A world in ZeroMind a local engine goes live in, as this computer's guest. */
+export type GuestLive = {
+  world: { guid: string; name: string };
+  userToken: string;
+  expiresAt: string;
+  /** The guest that owns the world. */
+  guestUser?: string;
+};
+
+/**
+ * Install (when needed) and start an engine on this computer that needs no
+ * sign-in, for the game `options.name`, keeping the game in `options.dir`.
+ */
 export async function newLocalEngine(
   options: NewOptions,
   log: (line: string) => void,
-  live?: { world: { guid: string; name: string }; userToken: string; expiresAt: string },
+  live?: GuestLive,
 ): Promise<Record<string, unknown>> {
   const {
     launchableEngine,
     checkHeadlessRenderer,
     engineEnvironment,
     engineAcceptsArgument,
+    DEFAULT_HEADLESS_IDLE_MINUTES,
     LAUNCHER_SECRET_ENV,
     LogFollower,
     lastWorldLoadReport,
     describeStoppedLoad,
   } = await import("./engine-launch.js");
-  const { startLocalEngine, assertNoLocalEngine, runningLocalEngine, stopLocalEngine } =
-    await import("./local-engine.js");
-  assertNoLocalEngine();
+  const { startLocalEngine, assertNoLocalEngine, stopLocalEngine, ENGINE_ENV } = await import(
+    "./local-engine.js"
+  );
+  const { readRuntimeRecord, rememberRuntime } = await import("./runtime-repair.js");
+  assertNoLocalEngine(options.name);
   const binary = await launchableEngine(undefined, log);
-  let softwareRendering = Boolean(options.softwareRendering);
+  // A computer where the engine renders on the CPU is remembered as one, so
+  // a later start asks no GPU first.
+  let softwareRendering = Boolean(options.softwareRendering) || readRuntimeRecord().rendering === "cpu";
   const renders = async () => {
     try {
       return Boolean(
@@ -240,16 +274,25 @@ export async function newLocalEngine(
     await setupSoftwareRendering(binary);
     softwareRendering = true;
   }
+  if (!options.softwareRendering) rememberRuntime({ rendering: softwareRendering ? "cpu" : "gpu" });
   const idleMinutes =
-    (options.idleMinutes ?? 90) > 0 && (await engineAcceptsArgument(binary, "--exit-after-idle-minutes"))
-      ? (options.idleMinutes ?? 90)
+    (options.idleMinutes ?? DEFAULT_HEADLESS_IDLE_MINUTES) > 0 &&
+    (await engineAcceptsArgument(binary, "--exit-after-idle-minutes"))
+      ? (options.idleMinutes ?? DEFAULT_HEADLESS_IDLE_MINUTES)
       : undefined;
+  let dir = options.dir;
+  if (dir && !(await engineAcceptsArgument(binary, "--world-dir"))) {
+    log(`This engine keeps no world in a folder; zero engine install updates it. The game is not kept in ${dir}.`);
+    dir = undefined;
+  }
+  if (dir) await mkdir(dir, { recursive: true });
   log(
-    `Starting ${live ? `an engine live in "${live.world.name}"` : "a local engine"}${softwareRendering ? " (CPU rendering)" : ""}.`,
+    `Starting ${live ? `an engine live in "${live.world.name}"` : `a local engine for "${options.name}"`}${softwareRendering ? " (CPU rendering)" : ""}${dir ? `, keeping the game in ${dir}` : ""}.`,
   );
   let engine: Awaited<ReturnType<typeof startLocalEngine>>;
   // The engine reports how its world load ends on lines signed with this.
   const launcherSecret = randomBytes(24).toString("hex");
+  const environment = { ...engineEnvironment(), [ENGINE_ENV]: undefined };
   try {
     engine = await startLocalEngine(
       {
@@ -259,12 +302,13 @@ export async function newLocalEngine(
         width: options.width ?? (softwareRendering ? 640 : 1280),
         height: options.height ?? (softwareRendering ? 360 : 720),
         idleMinutes,
+        ...(dir ? { dir } : {}),
         // An agent builds its game from nothing: the world, or the offline
         // session, starts empty, which also loads fastest on a CPU renderer.
         ...((await engineAcceptsArgument(binary, "--world-start")) ? { worldStart: "empty" } : {}),
         ...(live ? { world: live.world.guid, userToken: live.userToken } : {}),
       },
-      live ? { ...engineEnvironment(), [LAUNCHER_SECRET_ENV]: launcherSecret } : engineEnvironment(),
+      live ? { ...environment, [LAUNCHER_SECRET_ENV]: launcherSecret } : environment,
       log,
     );
     if (live) {
@@ -277,13 +321,13 @@ export async function newLocalEngine(
         const report = lastWorldLoadReport(await follower.newLines(), launcherSecret, live.world.guid);
         if (report?.outcome === "loaded") break;
         if (report?.outcome === "stopped") {
-          await stopLocalEngine();
+          await stopLocalEngine(engine);
           throw new WorldLoadFailed(describeStoppedLoad(report, engine.log));
         }
-        if (!runningLocalEngine())
+        if (!localEngineNamed(options.name))
           throw new WorldLoadFailed(`The engine stopped while loading the world. Its log: ${engine.log}`);
         if (Date.now() > deadline) {
-          await stopLocalEngine();
+          await stopLocalEngine(engine);
           throw new WorldLoadFailed(`The engine did not load the world within 600 s and was stopped. Its log: ${engine.log}`);
         }
         if (Date.now() > nextNote) {
@@ -300,27 +344,42 @@ export async function newLocalEngine(
       `${(error as Error).message}\nThe world "${live.world.name}" (${live.world.guid}) was made in ZeroMind as this computer's guest; zero new "${options.name}" --offline starts an engine with no world instead.`,
     );
   }
+  const { rememberGame, gameNamed } = await import("./local-games.js");
+  const now = new Date().toISOString();
+  rememberGame({
+    id: engine.id,
+    name: options.name,
+    ...(dir ? { dir } : {}),
+    ...(live ? { world: live.world.guid, ...(live.guestUser ? { guestUser: live.guestUser } : {}) } : {}),
+    createdAt: gameNamed(options.name)?.createdAt ?? now,
+    openedAt: now,
+  });
   const drawn = await drawFirstFrame(engine, log);
   const firstFrames = drawn ? "" : " Its first frames can take a minute on a CPU renderer.";
+  const kept = {
+    name: engine.name,
+    headless: true,
+    rendering: softwareRendering ? "cpu" : "gpu",
+    ...(idleMinutes ? { stops_after_idle_minutes: idleMinutes } : {}),
+    log: engine.log,
+  };
+  const back = `${idleMinutes ? `It stops after ${idleMinutes} minutes with no call; ` : ""}${reopenCommand({ name: options.name, dir })} brings the game back.`;
   if (live)
     return {
-      world: { guid: live.world.guid, name: live.world.name, guest: true, expires_at: live.expiresAt },
-      engine: {
-        headless: true,
-        rendering: softwareRendering ? "cpu" : "gpu",
-        log: engine.log,
+      world: {
+        guid: live.world.guid,
+        name: live.world.name,
+        guest: true,
+        expires_at: live.expiresAt,
+        ...(dir ? { dir } : {}),
       },
-      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}.${firstFrames} zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account.`,
+      engine: kept,
+      note: `Made with no account, as this computer's guest, until ${live.expiresAt.slice(0, 10)}.${firstFrames} zero publish answers a link anyone can play, on a phone too, and a link that claims the world into a ZeroMind account. ${back}`,
     };
   return {
-    world: { name: options.name, local: true },
-    engine: {
-      headless: true,
-      offline: true,
-      rendering: softwareRendering ? "cpu" : "gpu",
-      log: engine.log,
-    },
-    note: `This engine runs on this computer with no sign-in.${firstFrames} Publishing needs zero login.`,
+    world: { name: options.name, local: true, ...(dir ? { dir } : {}) },
+    engine: { ...kept, offline: true },
+    note: `This engine runs on this computer with no sign-in${dir ? `, and keeps the game's files in ${dir}` : ""}.${firstFrames} Publishing needs zero login. ${back}`,
   };
 }
 
@@ -363,28 +422,31 @@ export async function drawFirstFrame(
 export const SHOW_PICTURE =
   "Look at it, then show it to the person you work for: attach the image to your reply, so it shows in the chat.";
 
-const localNextSteps = (world: string, guest = false) =>
-  [
-    `Next (${guest ? "engine live in" : "local engine"} "${world}"):`,
-    `  zero guide                         read the engine's guides (start with: zero guide readme)`,
-    `  zero run 'return 1 + 1'            run Luau in it`,
-    `  zero capture -o shot.png           see what it renders; attach the image to your reply`,
-    `  zero play                          run the game; then zero input key Space, zero record -o clip.mp4`,
+/** The next steps after a local engine starts, each naming the engine when several run. */
+export function localNextSteps(world: string, guest = false, dir?: string): string {
+  const several = runningLocalEngines().length > 1;
+  const zero = several ? `zero ${engineFlag(world)}` : "zero";
+  const pad = (command: string) => command.padEnd(several ? 34 + engineFlag(world).length + 1 : 34);
+  return [
+    `Next (${guest ? "engine live in" : "local engine"} "${world}"${several ? "; several engines run here, so each command names this one" : ""}):`,
+    `  ${pad(`${zero} guide`)} read the engine's guides (start with: zero guide readme)`,
+    `  ${pad(`${zero} run 'return 1 + 1'`)} run Luau in it`,
+    `  ${pad(`${zero} capture -o shot.png`)} see what it renders; attach the image to your reply`,
+    `  ${pad(`${zero} play`)} run the game; then zero input key Space, zero record -o clip.mp4`,
     ...(guest
-      ? [`  zero publish -m "first version"    save it and get the play link and the claim link for the person`]
+      ? [`  ${pad(`${zero} publish -m "first version"`)} save it and get the play link and the claim link for the person`]
       : []),
-    `  zero close                         stop it`,
+    `  ${pad(`${zero} close`)} stop it`,
+    `  ${pad(reopenCommand({ name: world, dir }))} bring the game back after its engine stops`,
   ].join("\n");
+}
 
 /**
  * Make the world in ZeroMind as this computer's guest. Answers nothing when
  * ZeroMind cannot be reached or makes no world for a guest here, having said
  * why: the engine then starts with no world.
  */
-async function guestWorld(
-  name: string,
-  log: (line: string) => void,
-): Promise<{ world: { guid: string; name: string }; userToken: string; expiresAt: string } | undefined> {
+async function guestWorld(name: string, log: (line: string) => void): Promise<GuestLive | undefined> {
   const { guestSession, createGuestWorld, ZeroMindUnavailable, GuestRefused } = await import("./guest.js");
   try {
     let { guest, minted } = await guestSession(log);
@@ -401,7 +463,7 @@ async function guestWorld(
       world = await createGuestWorld(guest, name);
     }
     log(`Created world "${world.name}" (${world.guid}) as this computer's guest.`);
-    return { world, userToken: guest.session_token, expiresAt: guest.expires_at };
+    return { world, userToken: guest.session_token, expiresAt: guest.expires_at, guestUser: guest.user_id };
   } catch (error) {
     if (!(error instanceof ZeroMindUnavailable) && !(error instanceof GuestRefused)) throw error;
     log(
@@ -704,7 +766,8 @@ export async function readGuide(client: Client, topic: string | undefined): Prom
 function localClient(local: LocalEngine, log: (line: string) => void): EngineClient {
   // While a local engine runs, these commands reach it; say so, since a
   // signed-in person may also have an engine in ZeroMind.
-  log(`(local engine "${local.name}"; zero close stops it)`);
+  const close = runningLocalEngines().length > 1 ? `zero close ${engineFlag(local.name)}` : "zero close";
+  log(`(local engine "${local.name}"; ${close} stops it)`);
   return new LocalEngineClient(local);
 }
 
@@ -717,22 +780,25 @@ async function hostedClient(context: string | undefined): Promise<EngineClient> 
     bearer = await cliBearer();
   } catch (error) {
     if (!notSignedIn(error)) throw error;
+    const stopped = stoppedLocalEngines();
     throw new Error(
-      'No engine runs here: zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.',
+      `No engine runs here${stopped.length ? `: ${stopped.map((e) => `the engine "${e.name}" stopped (${e.stopped}); ${reopenCommand(e)} brings it back`).join("; ")}. Or` : ":"} zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.`,
     );
   }
   return new McpHttpClient(endpoint, bearer, "zero-cli", conversation);
 }
 
 /**
- * The engine the commands after `zero new` reach: the local engine while one
- * runs on this computer, else this context's engine in ZeroMind.
+ * The engine the commands after `zero new` reach: the local engine `--engine`
+ * (or `ZERO_ENGINE`) names, else the only one that runs on this computer, else
+ * this context's engine in ZeroMind. With several local engines running and
+ * none named, it refuses and names them.
  */
 export async function engineClient(
   context: string | undefined,
   log: (line: string) => void,
 ): Promise<{ client: EngineClient; local?: LocalEngine }> {
-  const local = runningLocalEngine();
+  const local = chooseLocalEngine();
   return local
     ? { client: localClient(local, log), local }
     : { client: await hostedClient(context) };
@@ -773,12 +839,12 @@ export async function runFirstRunCommand(
     out(JSON.stringify(started.result, null, 2) + "\n");
     log(
       started.local
-        ? localNextSteps(started.name, started.guest)
+        ? localNextSteps(started.name, started.guest, started.dir)
         : nextSteps(parsed.new.name),
     );
     return;
   }
-  const local = runningLocalEngine();
+  const local = chooseLocalEngine();
   if (local && parsed.publish) assertPublishable(local);
   const client = local ? localClient(local, log) : await hostedClient(context);
   try {
@@ -814,6 +880,8 @@ export type StartedGame = {
   local: boolean;
   /** Whether its world is in ZeroMind as this computer's guest. */
   guest: boolean;
+  /** The folder the game is kept in. */
+  dir?: string;
 };
 
 /**
@@ -829,35 +897,38 @@ export async function startGame(
   log: (line: string) => void,
 ): Promise<StartedGame> {
   let local = Boolean(options.offline);
-  let live: Awaited<ReturnType<typeof guestWorld>>;
+  let live: GuestLive | undefined;
   if (!local) {
     try {
       await cliBearer();
     } catch (error) {
       if (!notSignedIn(error)) throw error;
       log("Not signed in: making the world as a guest, with no account (zero login signs in).");
-      // Nothing to install or launch may run before this is known: a second
-      // local engine is refused before a world is made for it.
-      const { assertNoLocalEngine } = await import("./local-engine.js");
-      assertNoLocalEngine();
-      live = await guestWorld(options.name, log);
       local = true;
     }
   }
   if (local) {
+    // Nothing to install or launch may run before this is known: a second
+    // engine for a game is refused before a world is made for it, and a
+    // folder that cannot hold the game before anything is made.
+    const { assertNoLocalEngine } = await import("./local-engine.js");
+    assertNoLocalEngine(options.name);
+    const { gameFolder } = await import("./local-games.js");
+    const dir = gameFolder(options.name, options.dir);
+    if (!options.offline) live = await guestWorld(options.name, log);
     let result: Record<string, unknown>;
     try {
-      result = await newLocalEngine(options, log, live);
+      result = await newLocalEngine({ ...options, dir }, log, live);
     } catch (error) {
       if (!live || !(error instanceof WorldLoadFailed)) throw error;
       log(
         `${error.message}\nStarting an engine on this computer with no world instead; nothing can be published from it. The world "${live.world.name}" (${live.world.guid}) stays in ZeroMind as this computer's guest.`,
       );
       live = undefined;
-      result = await newLocalEngine(options, log);
+      result = await newLocalEngine({ ...options, dir }, log);
     }
-    await rememberEngineTools(log);
-    return { result, name: live?.world.name ?? options.name, local: true, guest: Boolean(live) };
+    await rememberEngineTools(options.name, log);
+    return { result, name: live?.world.name ?? options.name, local: true, guest: Boolean(live), dir };
   }
   const client = await hostedClient(context);
   try {
@@ -874,8 +945,8 @@ export async function startGame(
  * the engine's tools before it starts one. A list that cannot be read is
  * left to the next start.
  */
-export async function rememberEngineTools(log: (line: string) => void): Promise<void> {
-  const engine = runningLocalEngine();
+export async function rememberEngineTools(name: string, log: (line: string) => void): Promise<void> {
+  const engine = localEngineNamed(name);
   if (!engine) return;
   try {
     const { saveEngineTools } = await import("./engine-tools.js");
@@ -889,7 +960,7 @@ export async function rememberEngineTools(log: (line: string) => void): Promise<
 export function assertPublishable(local: LocalEngine): void {
   if (!local.world)
     throw new Error(
-      `A local engine runs here ("${local.name}"), and its world is on this computer only, so there is nothing to publish from it. zero close stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
+      `The local engine "${local.name}" runs with its world on this computer only, so there is nothing to publish from it. zero close ${engineFlag(local.name)} stops it; then, signed in (zero login --no-browser), zero new "<name>" makes a world in ZeroMind that zero publish shares.`,
     );
 }
 

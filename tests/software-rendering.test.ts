@@ -1,6 +1,21 @@
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readRuntimeRecord } from "../src/runtime-repair.js";
 import { setupSoftwareRendering, softwareDriverCommands } from "../src/software-rendering.js";
 import type { RendererDiagnostic } from "../src/engine-launch.js";
+
+let dir: string;
+const saved = { ...process.env };
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "zero-software-rendering-"));
+  process.env.ZERO_DATA_DIR = dir;
+});
+afterEach(() => {
+  process.env = { ...saved };
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const renderer: RendererDiagnostic = {
   headless: true,
@@ -141,10 +156,17 @@ it("provisions only after a supported engine fails its CPU probe and verifies th
       operations.push(command.args[0]);
       if (command.args[0] === "install") installed = true;
     },
-    log: () => {},
+    log: (line: string) => lines.push(line),
   };
+  const lines: string[] = [];
   expect(await setupSoftwareRendering("native", services)).toEqual(renderer);
   expect(operations).toEqual(["probe", "capabilities", "update", "install", "probe"]);
+  // One line says what is installed; the package manager's own lines go to the log.
+  expect(lines).toEqual([
+    expect.stringMatching(/^Installing the engine's libraries and a CPU renderer: ca-certificates, .*mesa-vulkan-drivers \(apt-get; output in .*runtime-install\.log\)\.$/),
+  ]);
+  // What it installed is kept, so a start after an image update puts it back.
+  expect(readRuntimeRecord()).toMatchObject({ rendering: "cpu", packages: expect.arrayContaining(["libvulkan1", "mesa-vulkan-drivers"]) });
   operations.length = 0;
   expect(await setupSoftwareRendering("native", services)).toEqual(renderer);
   expect(operations).toEqual(["probe"]);

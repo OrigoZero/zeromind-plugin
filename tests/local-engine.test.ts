@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,12 @@ import {
   runningLocalEngine,
   type LocalEngine,
 } from "../src/local-engine.js";
+
+/** Write `engine` as its keeper states it. */
+function writeState(engine: Partial<LocalEngine> & { id: string }): void {
+  mkdirSync(join(dir, "local-engines", engine.id), { recursive: true });
+  writeFileSync(localEngineStatePath(engine.id), JSON.stringify(engine));
+}
 import { executeAndWait } from "../src/engine-execution.js";
 import { saveCapture } from "../src/cli-first-run.js";
 
@@ -49,6 +55,7 @@ it("reads a sub-client's answer: a value, a string, an image, or plain blocks", 
 it("knows a local engine only while its process runs", () => {
   expect(runningLocalEngine()).toBeUndefined();
   const engine: LocalEngine = {
+    id: "mine",
     name: "Mine",
     pid: process.pid,
     keeper: process.pid,
@@ -58,11 +65,11 @@ it("knows a local engine only while its process runs", () => {
     log: join(dir, "log"),
     startedAt: new Date().toISOString(),
   };
-  writeFileSync(localEngineStatePath(), JSON.stringify(engine));
+  writeState(engine);
   expect(runningLocalEngine()?.name).toBe("Mine");
-  writeFileSync(localEngineStatePath(), JSON.stringify({ ...engine, pid: 2 ** 22 + 12345 }));
+  writeState({ ...engine, pid: 2 ** 22 + 12345 });
   expect(runningLocalEngine()).toBeUndefined();
-  writeFileSync(localEngineStatePath(), JSON.stringify({ name: "Mine", exited: 1, log: "x" }));
+  writeState({ id: "mine", name: "Mine", exited: 1, log: "x" } as unknown as LocalEngine);
   expect(runningLocalEngine()).toBeUndefined();
 });
 
@@ -96,6 +103,7 @@ it("runs Luau through the local engine, following a promoted call to its answer"
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port;
   const client = new LocalEngineClient({
+    id: "mine",
     name: "Mine",
     pid: process.pid,
     keeper: process.pid,
@@ -122,6 +130,7 @@ it("saves the image a local capture answers", async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port;
   const client = new LocalEngineClient({
+    id: "mine",
     name: "Mine",
     pid: process.pid,
     keeper: process.pid,
@@ -152,6 +161,7 @@ it("never takes a process that reused the engine's id for the engine, and never 
   const start = processStart(process.pid);
   if (start === undefined) return; // The kernel states no start times here.
   const engine: LocalEngine = {
+    id: "mine",
     name: "Mine",
     pid: process.pid,
     keeper: process.pid,
@@ -163,10 +173,10 @@ it("never takes a process that reused the engine's id for the engine, and never 
     log: join(dir, "log"),
     startedAt: "",
   };
-  writeFileSync(localEngineStatePath(), JSON.stringify(engine));
+  writeState(engine);
   expect(runningLocalEngine()).toBeUndefined();
   // This test process holds the reused id; a stop that signalled it would end the run.
-  expect(await stopLocalEngine()).toBeUndefined();
+  expect(await stopLocalEngine(engine)).toBeUndefined();
   expect(runningLocalEngine()).toBeUndefined();
 });
 
@@ -182,6 +192,7 @@ it.skipIf(process.platform !== "linux")("reports an engine stopped when the proc
       await new Promise<string>((resolve) => parent.stdout!.once("data", (chunk: Buffer) => resolve(String(chunk).trim()))),
     );
     const engine: LocalEngine = {
+      id: "mine",
       name: "Mine",
       pid,
       keeper: pid,
@@ -193,15 +204,15 @@ it.skipIf(process.platform !== "linux")("reports an engine stopped when the proc
       log: join(dir, "log"),
       startedAt: "",
     };
-    writeFileSync(localEngineStatePath(), JSON.stringify(engine));
+    writeState(engine);
     expect(runningLocalEngine()?.pid).toBe(pid);
     const started = Date.now();
-    expect((await stopLocalEngine())?.pid).toBe(pid);
+    expect((await stopLocalEngine(engine))?.pid).toBe(pid);
     expect(Date.now() - started).toBeLessThan(5000);
     // The process ended and stays a zombie of its parent; it counts as stopped.
     expect(processState(pid)).toBe("Z");
     expect(runningLocalEngine()).toBeUndefined();
-    expect(await stopLocalEngine()).toBeUndefined();
+    expect(await stopLocalEngine(engine)).toBeUndefined();
   } finally {
     parent.kill("SIGKILL");
   }
@@ -250,7 +261,7 @@ process.stdin.resume();
     expect(args[args.indexOf("--world-start") + 1]).toBe("empty");
     await expect(local.startLocalEngine(options, process.env, () => {})).rejects.toThrow("already runs");
   } finally {
-    expect((await local.stopLocalEngine())?.pid).toBe(started.pid);
+    expect((await local.stopLocalEngine(started))?.pid).toBe(started.pid);
   }
   expect(local.runningLocalEngine()).toBeUndefined();
 }, 30_000);
@@ -282,6 +293,7 @@ it("draws the first frame before zero new returns, asking again while the scene 
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as { port: number }).port;
   const engine: LocalEngine = {
+    id: "mine",
     name: "Mine",
     pid: process.pid,
     keeper: process.pid,
@@ -302,4 +314,94 @@ it("draws the first frame before zero new returns, asking again while the scene 
   } finally {
     server.close();
   }
+}, 30_000);
+
+/** A stand-in engine executable: it serves like a sub-client, and with an idle limit it stops itself as the engine says it does. */
+async function fakeEngine(): Promise<string> {
+  const { chmodSync } = await import("node:fs");
+  const engine = join(dir, "fake-engine");
+  writeFileSync(
+    engine,
+    `#!${process.execPath}
+const http = require("node:http");
+const server = http.createServer((req, res) => {
+  let body = ""; req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const id = JSON.parse(body).id;
+    res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { _meta: { zeroContent: { result: process.argv.slice(2) } }, content: [] } }));
+  });
+});
+server.listen(0, "127.0.0.1", () => {
+  console.log("ZERO_SUBCLIENT_READY " + process.env.ZERO_SUBCLIENT_LINK_SECRET + " port=" + server.address().port);
+  const idle = process.argv.indexOf("--exit-after-idle-minutes");
+  if (idle >= 0) setTimeout(() => {
+    console.log("[INFO] [idle-exit] stopping: no tool call for " + process.argv[idle + 1] + " minutes");
+    process.exit(0);
+  }, 500);
+});
+process.stdin.on("end", () => process.exit(0));
+process.stdin.resume();
+`,
+  );
+  chmodSync(engine, 0o755);
+  return engine;
+}
+
+it("runs two engines side by side, each reached by its game's name, and refuses a command that names neither", async () => {
+  const local = await import("../dist/local-engine.js");
+  const binary = await fakeEngine();
+  const options = (name: string) => ({ name, binary, softwareRendering: true, width: 64, height: 36, waitMs: 20_000 });
+  const first = await local.startLocalEngine(options("Space Racer"), process.env, () => {});
+  const second = await local.startLocalEngine(options("Cave Diver"), process.env, () => {});
+  try {
+    expect(first.port).not.toBe(second.port);
+    expect(local.runningLocalEngines().map((e) => e.name)).toEqual(["Cave Diver", "Space Racer"]);
+    // Named, each command reaches its own engine.
+    expect(local.chooseLocalEngine("Space Racer")?.port).toBe(first.port);
+    expect(local.chooseLocalEngine("space-racer")?.port).toBe(first.port);
+    expect(local.chooseLocalEngine("Cave Diver")?.port).toBe(second.port);
+    process.env.ZERO_ENGINE = "Cave Diver";
+    expect(local.chooseLocalEngine()?.port).toBe(second.port);
+    delete process.env.ZERO_ENGINE;
+    // Named by neither, a command acts on neither: it names them and how to choose.
+    expect(() => local.chooseLocalEngine()).toThrow(/2 engines run on this computer \("Cave Diver", "Space Racer"\).*--engine/);
+    expect(local.runningLocalEngine()).toBeUndefined();
+    // A name no engine runs under is refused, naming the ones that run.
+    expect(() => local.chooseLocalEngine("Tetris")).toThrow(/No engine named "Tetris" runs.*"Cave Diver", "Space Racer"/);
+    // A second engine for the same game is refused; its name decides, not its spelling.
+    await expect(local.startLocalEngine(options("space racer"), process.env, () => {})).rejects.toThrow(
+      /"Space Racer" already runs/,
+    );
+    expect((await local.stopLocalEngine(first))?.pid).toBe(first.pid);
+    // With one left, it is the one a command reaches.
+    expect(local.chooseLocalEngine()?.name).toBe("Cave Diver");
+  } finally {
+    for (const engine of local.runningLocalEngines()) await local.stopLocalEngine(engine);
+  }
+  expect(local.runningLocalEngines()).toEqual([]);
+}, 30_000);
+
+it("an engine that stops itself after an idle period says why, and what brings its game back", async () => {
+  const local = await import("../dist/local-engine.js");
+  const binary = await fakeEngine();
+  const game = join(dir, "my-game");
+  const started = await local.startLocalEngine(
+    { name: "My Game", binary, softwareRendering: true, width: 64, height: 36, idleMinutes: 60, dir: game, waitMs: 20_000 },
+    process.env,
+    () => {},
+  );
+  expect(started).toMatchObject({ name: "My Game", dir: game, idleMinutes: 60, binary });
+  const deadline = Date.now() + 10_000;
+  while (local.runningLocalEngines().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  expect(local.runningLocalEngines()).toEqual([]);
+  // The keeper writes the stop after the process ends; wait for its record.
+  while (!local.stoppedLocalEngines().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+  expect(local.stoppedLocalEngines()).toEqual([
+    expect.objectContaining({ name: "My Game", dir: game, stopped: "it stopped itself: no tool call for 60 minutes" }),
+  ]);
+  expect(() => local.chooseLocalEngine("My Game")).toThrow(
+    `The engine "My Game" stopped: it stopped itself: no tool call for 60 minutes. zero open ${game} brings the game back.`,
+  );
+  // Asked for no engine by name, a command finds none running.
+  expect(local.chooseLocalEngine()).toBeUndefined();
 }, 30_000);
