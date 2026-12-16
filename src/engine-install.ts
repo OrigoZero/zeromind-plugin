@@ -587,7 +587,7 @@ export async function updateEngine(log: (line: string) => void): Promise<Record<
   return {
     version: installed.version,
     ...(before && before.version !== installed.version ? { previous: before.version } : {}),
-    updated: !before || before.sha256 !== installed.sha256,
+    updated: !before || before.version !== installed.version || before.sha256 !== installed.sha256,
     binary: installed.binary,
     versions: (await installedVersions()).map(({ version, size, current, running }) => ({ version, size, current, running })),
     ...(older.length

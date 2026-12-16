@@ -185,7 +185,9 @@ async function main() {
     say(`phase ${phase}: running the path (${cores} cores, ${result.machine.memoryMiB} MiB, ${net.mode}${net.tls === "intercept" ? ", TLS opened" : ""})`);
     // After an image update the computer lost what was installed on it: the reopen says what it put back.
     const repair = phase !== "first" && profile.imageUpdate && profile.user !== "nonroot" ? ["-e", "EXPECT_REPAIR=1"] : [];
-    const path = spawnSync(podman, ["exec", "--user", user, "-w", "/workspace", "-e", `PHASE=${phase}`, ...repair,
+    // Where an image update keeps only the home folder, the agent works there, as the platform's agent does.
+    const work = profile.imageUpdate ? home : "/workspace";
+    const path = spawnSync(podman, ["exec", "--user", user, "-w", work, "-e", `PHASE=${phase}`, ...repair,
       "-e", `CLI=${/^https?:/.test(cli) ? cli : "/cli/zero-cli.tgz"}`,
       ...(profile.tmpfs?.limitMiB ? ["-e", `TMPFS_LIMIT_MB=${profile.tmpfs.limitMiB}`] : []), name, "bash", "/usr/local/bin/zero-matrix-path"],
       { encoding: "utf8", timeout: PHASE_BUDGET_MS, maxBuffer: 16 << 20 });

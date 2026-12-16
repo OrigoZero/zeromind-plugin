@@ -150,7 +150,7 @@ it("after an image update removed what the CLI installed, puts it back with sudo
   expect(lines).toEqual([]);
 });
 
-it("puts back a library the engine cannot start without even when the CLI never installed it", async () => {
+it("installs a library the engine cannot start without that the CLI never installed, saying it installed it", async () => {
   const { services, ran } = computer({
     libraries: ALL_LIBRARIES.filter((l) => l !== "libssl.so.3" && l !== "libcrypto.so.3"),
     installed: [],
@@ -162,9 +162,10 @@ it("puts back a library the engine cannot start without even when the CLI never 
     "apt-get update -qq",
     "apt-get install -y -qq --no-install-recommends libssl3t64",
   ]);
+  // Never installed by the CLI before, it is installed, not put back.
   expect(lines).toEqual([
-    expect.stringContaining(
-      "lost since it last ran (a platform image update removes installed packages): libssl3t64 (apt-get;",
+    expect.stringMatching(
+      /^Installed what the engine needs to start: libssl3t64 \(apt-get; output in .*\)\.$/,
     ),
   ]);
   // What it put back is kept with what the CLI set up.

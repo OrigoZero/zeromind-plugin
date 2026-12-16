@@ -326,8 +326,15 @@ export async function repairRuntime(
     }
   }
   if (!put.length) return undefined;
+  // What the CLI had installed (or unpacked) before is put back; what it never installed is installed.
+  const kept = new Set(record.packages ?? []);
+  const lost = put.filter((item) => kept.has(item) || !lack.packages.includes(item));
+  const fresh = put.filter((item) => !lost.includes(item));
+  const output = how ? ` (${how}; output in ${runtimeLogPath()})` : "";
   log(
-    `Put back what the engine needs and this computer lost since it last ran (a platform image update removes installed packages): ${put.join(", ")}${how ? ` (${how}; output in ${runtimeLogPath()})` : ""}.`,
+    lost.length
+      ? `Put back what the engine needs and this computer lost since it last ran (a platform image update removes installed packages): ${lost.join(", ")}${fresh.length ? `; installed ${fresh.join(", ")}` : ""}${output}.`
+      : `Installed what the engine needs to start: ${fresh.join(", ")}${output}.`,
   );
   if (lack.packages.length) rememberRuntime({ packages: lack.packages });
   return { packages: lack.packages, userDriver: lack.userDriver };

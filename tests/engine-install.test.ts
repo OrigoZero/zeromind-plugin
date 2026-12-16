@@ -250,7 +250,18 @@ it("lists installed versions with their sizes, keeps the one a local engine runs
   mkdirSync(join(root, "data", "local-engines", "racer"), { recursive: true });
   writeFileSync(
     localEngineStatePath("racer"),
-    JSON.stringify({ id: "racer", name: "Racer", binary: first.binary, pid: process.pid, keeper: process.pid, port: 1, token: "t", softwareRendering: true, log: "x", startedAt: "" }),
+    JSON.stringify({
+      id: "racer",
+      name: "Racer",
+      binary: first.binary,
+      pid: process.pid,
+      keeper: process.pid,
+      port: 1,
+      token: "t",
+      softwareRendering: true,
+      log: "x",
+      startedAt: "",
+    }),
   );
   for (const version of ["0.0.2", "0.0.3"]) {
     feed.version = version;
@@ -271,4 +282,65 @@ it("lists installed versions with their sizes, keeps the one a local engine runs
   const removed = await pruneEngines(engineRoot(), (await installedEngine())!, () => {}, 1);
   expect(removed.map((d) => basename(d).split("-")[1])).toEqual(["0.0.2"]);
   expect((await installedVersions()).map((v) => v.version)).toEqual(["0.0.3", "0.0.1"]);
+});
+
+it("zero update installs the newest release in place and names the engines still running the older one", async () => {
+  root = mkdtempSync(join(tmpdir(), "zero-engine-update-"));
+  delete process.env.ZERO_ENGINE_DIR;
+  vi.stubEnv("ZERO_DATA_DIR", join(root, "data"));
+  vi.stubEnv("ZEROMIND_CONFIG_DIR", join(root, "config"));
+  const { updateEngine } = await import("../src/engine-install.js");
+  const { localEngineStatePath } = await import("../src/local-engine.js");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const feed = { version: "0.0.1", downloads: 0 };
+  await tinyFeed(feed);
+  const first = await installEngine({ platform: "win32", arch: "x64", log: () => {} });
+  mkdirSync(join(root, "data", "local-engines", "racer"), { recursive: true });
+  writeFileSync(
+    localEngineStatePath("racer"),
+    JSON.stringify({
+      id: "racer",
+      name: "Racer",
+      dir: join(root, "racer"),
+      binary: first.binary,
+      pid: process.pid,
+      keeper: process.pid,
+      port: 1,
+      token: "t",
+      softwareRendering: true,
+      log: "x",
+      startedAt: "",
+    }),
+  );
+  feed.version = "0.0.2";
+  // The update reads the platform of this machine; the feed serves the Windows channel's file for any.
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  vi.spyOn(process, "arch", "get").mockReturnValue("x64");
+  try {
+    const updated = await updateEngine(() => {});
+    expect(updated).toMatchObject({
+      version: "0.0.2",
+      previous: "0.0.1",
+      updated: true,
+      on_older_versions: [
+        {
+          engine: "Racer",
+          move: `zero close --engine "Racer" && zero open ${join(root, "racer")}`,
+        },
+      ],
+    });
+    expect((await installedEngine())?.version).toBe("0.0.2");
+    // The version the running engine uses stays beside the new one.
+    expect(
+      (updated.versions as Array<{ version: string; running: number }>).map((v) => [
+        v.version,
+        v.running,
+      ]),
+    ).toEqual([
+      ["0.0.2", 0],
+      ["0.0.1", 1],
+    ]);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
