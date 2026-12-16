@@ -392,7 +392,14 @@ export async function recordClip(
   options: RecordOptions,
   now = new Date(),
 ): Promise<{ path: string; bytes: number; clip: Clip }> {
-  const outcome = await client.callTool("capture", recordInput(options));
+  const input = recordInput(options);
+  let outcome = await client.callTool("capture", input);
+  // An engine from before clips held to a size refuses the argument: it
+  // films at its own rate, and the bound is checked on what it answers.
+  if (outcome.isError && /'maxBytes' is not an argument/.test(outcome.text)) {
+    const { maxBytes: _bound, ...unbounded } = input;
+    outcome = await client.callTool("capture", unbounded);
+  }
   const { bytes, clip } = await clipBytes(client, outcome);
   // An engine that holds a clip to a size states the bound it held; one
   // that answers a clip without it filmed at its own rate.
@@ -400,7 +407,7 @@ export async function recordClip(
     throw new Error(
       `The engine filmed ${megabytes(bytes.length)} MB, over the ${megabytes(options.maxBytes)} MB a chat takes, ${
         clip.maxBytes === undefined
-          ? "because it holds no clip to a size: zero engine install updates it"
+          ? "because it holds no clip to a size: zero update installs an engine that does"
           : "and kept nothing smaller"
       }. Record fewer seconds (--seconds) or a smaller picture (--width --height).`,
     );

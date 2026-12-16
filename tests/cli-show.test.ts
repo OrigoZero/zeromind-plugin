@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ToolOutcome } from "../src/mcp-client.js";
 import {
   clipBytes,
@@ -303,8 +305,30 @@ describe("zero record's size", () => {
     };
     const options = parseRecord(["--max-mb", "0.1"]);
     await expect(recordClip(over, options)).rejects.toThrow(
-      "The engine filmed 0.12 MB, over the 0.10 MB a chat takes, because it holds no clip to a size: zero engine install updates it",
+      "The engine filmed 0.12 MB, over the 0.10 MB a chat takes, because it holds no clip to a size: zero update installs an engine that does",
     );
     expect(asked[0]).toMatchObject({ mode: "video", maxBytes: 100_000 });
+  });
+  it("films without the bound on an engine that refuses it, and keeps a clip under it", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const older = {
+      callTool: async (_name: string, args: Record<string, unknown>) => {
+        asked.push(args);
+        if ("maxBytes" in args)
+          return {
+            text: "capture: 'maxBytes' is not an argument this tool takes. It takes: audio, fps, mode, seconds.",
+            isError: true,
+            content: [],
+          } as ToolOutcome;
+        return answer(50_000, {});
+      },
+    };
+    const options = parseRecord(["--max-mb", "0.1", "-o", join(tmpdir(), `zero-record-${process.pid}.mp4`)]);
+    const saved = await recordClip(older, options);
+    expect(saved.bytes).toBe(50_000);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toMatchObject({ maxBytes: 100_000 });
+    expect(asked[1]).not.toHaveProperty("maxBytes");
+    expect(asked[1]).toMatchObject({ mode: "video", seconds: 5 });
   });
 });
