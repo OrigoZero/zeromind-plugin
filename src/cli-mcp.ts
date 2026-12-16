@@ -362,7 +362,8 @@ export function defaultGameName(cwd = process.cwd()): string {
 
 /** The server's reach on this computer: the CLI's own engine, sign-in and commands. */
 export function cliDeps(context: string | undefined, log: (line: string) => void): McpDeps {
-  let hosted: Promise<ToolSource | undefined> | undefined;
+  // The hosted client, kept for the credential it was made with.
+  let hosted: { secret: string; source: Promise<ToolSource | undefined> } | undefined;
   const signedIn = async (): Promise<ToolSource | undefined> => {
     const { cliBearer } = await import("./cli-agent.js");
     let bearer: string;
@@ -412,13 +413,25 @@ export function cliDeps(context: string | undefined, log: (line: string) => void
         },
       };
     },
-    hosted: () => {
-      // A sign-in is looked for again while there is none, and kept once found.
-      const attempt = (hosted ??= signedIn());
-      return attempt.then((source) => {
-        if (!source) hosted = undefined;
-        return source;
-      });
+    hosted: async () => {
+      // The sign-in is read on every reach, so a login, a relink or a logout
+      // while the server runs takes effect on the next call.
+      const { currentSecret } = await import("./cli-agent.js");
+      let secret: string | undefined;
+      try {
+        secret = currentSecret();
+      } catch (error) {
+        log(`Serving the engine on this computer alone: ${(error as Error).message}`);
+      }
+      if (!secret) {
+        hosted = undefined;
+        return undefined;
+      }
+      if (hosted?.secret !== secret) hosted = { secret, source: signedIn() };
+      const kept = hosted;
+      const source = await kept.source;
+      if (!source && hosted === kept) hosted = undefined;
+      return source;
     },
     start: async (options, startLog) => {
       const { startGame } = await import("./cli-first-run.js");

@@ -329,3 +329,64 @@ it("names a game started on first use after its folder", () => {
   expect(defaultGameName("/work/space-dodge")).toBe("space-dodge");
   expect(defaultGameName("/")).toBe("My game");
 });
+
+it("signed in, a relink while zero mcp runs reaches the hosted catalogue with the new credential", async () => {
+  const bearers: string[] = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/me") {
+      res.end(JSON.stringify({ user: { id: "agent", username: "agent", is_agent: true } }));
+      return;
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw) as { id?: number; method: string };
+    if (request.method === "notifications/initialized") {
+      res.writeHead(202).end();
+      return;
+    }
+    const bearer = String(req.headers.authorization ?? "");
+    if (request.method === "initialize") {
+      res.setHeader("Mcp-Session-Id", bearer);
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: {} }));
+      return;
+    }
+    bearers.push(bearer);
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { tools: [{ name: `world.${bearer.replace("Bearer ", "")}` }] },
+      }),
+    );
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const issuer = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const data = join(dir, "data");
+  const config = join(dir, "config");
+  mkdirSync(data, { recursive: true });
+  mkdirSync(config, { recursive: true });
+  const link = (secret: string) =>
+    writeFileSync(join(config, "session.json"), JSON.stringify({ install_secret: secret, issuer }));
+  link("first");
+  const mcp = startMcp({
+    ZERO_DATA_DIR: data,
+    ZEROMIND_CONFIG_DIR: config,
+    ZEROMIND_ISSUER: issuer,
+    ZERO_CONTEXT: "test",
+  });
+  try {
+    await mcp.ask("initialize", { protocolVersion: "2025-06-18" });
+    const listed = async () =>
+      ((await mcp.ask("tools/list")).result as { tools: Array<{ name: string }> }).tools
+        .map((t) => t.name)
+        .filter((n) => n.startsWith("world."));
+    expect(await listed()).toEqual(["world.first"]);
+    link("second");
+    expect(await listed()).toEqual(["world.second"]);
+    expect(bearers).toEqual(["Bearer first", "Bearer second"]);
+  } finally {
+    mcp.child.kill();
+    server.close();
+  }
+});
