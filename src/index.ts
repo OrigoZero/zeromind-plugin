@@ -54,6 +54,7 @@ const run = async (): Promise<void> => {
       "run",
       "capture",
       "publish",
+      "export",
       "guide",
       "play",
       "edit",

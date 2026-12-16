@@ -522,7 +522,7 @@ export const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\
 type Session = { session_id?: string; world_guid?: string };
 
 /** The world of the engine this conversation is connected to. */
-async function connectedWorld(client: Client): Promise<string> {
+export async function connectedWorld(client: Client): Promise<string> {
   const listed = outcomeData(await client.callTool("session.list", {})) as {
     sessions?: Session[];
     pinned?: string | { session_id?: string; world_guid?: string } | null;

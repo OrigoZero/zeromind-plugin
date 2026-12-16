@@ -9,6 +9,7 @@ import { shellInvocation } from "./shell-invocation.js";
 import { watchStdin, type StdinWatch } from "./stdin-prefetch.js";
 import { executeAndWait } from "./engine-execution.js";
 import { FIRST_RUN_HELP } from "./cli-first-run.js";
+import { EXPORT_HELP } from "./cli-export.js";
 import { SHOW_HELP } from "./cli-show.js";
 import { PREVIEW_HELP } from "./cli-preview.js";
 import { MCP_HELP } from "./cli-mcp.js";
@@ -33,7 +34,7 @@ With an account (worlds in ZeroMind, publishing):
   zero new "My Game"                    create a world and open a headless engine on it
   zero publish -m "first version"       commit, push and share it
 
-${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${MCP_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
+${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}${MCP_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -199,6 +200,23 @@ export async function runRemoteCli(argv: string[]): Promise<void> {
   }
 }
 
+/** The world of the engine `context` is connected to in ZeroMind. */
+async function contextWorld(context: string | undefined): Promise<string> {
+  const { connectedWorld } = await import("./cli-first-run.js");
+  const endpoint = remoteUrl();
+  const client = new McpHttpClient(
+    endpoint,
+    await cliBearer(),
+    "zero-cli",
+    await conversationId(endpoint, context),
+  );
+  try {
+    return await connectedWorld(client);
+  } finally {
+    await client.close();
+  }
+}
+
 async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch }): Promise<void> {
   const args = [...argv];
   let context: string | undefined;
@@ -214,6 +232,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   if (command === "mcp") {
     const { runMcpCli } = await import("./cli-mcp.js");
     await runMcpCli(args, context);
+    return;
+  }
+  if (command === "export") {
+    const { runExportCli } = await import("./cli-export.js");
+    await runExportCli(args, () => contextWorld(context));
     return;
   }
   const { SHOW_COMMANDS, runShowCommand } = await import("./cli-show.js");
