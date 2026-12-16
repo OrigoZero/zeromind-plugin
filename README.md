@@ -91,6 +91,23 @@ list holds the three tools of its own, and the engine's tools join it (a
 them from the start. Everything said along the way goes to stderr and, for a call
 that asks for it, as progress.
 
+## Keep Zero on an agent's platform: `zero agent --skill`
+
+`zero agent --skill` prints the Zero skill, a `SKILL.md` an agent saves once on
+its own platform (a ChatGPT dot, a Grok Bot, a Muse agent) as a skill, or as a
+note or memory where the platform keeps no skills. A later "Make a game with Zero
+Engine: <idea>" then needs no address: the skill holds the install line, the
+commands, where the engine lives, how to show a picture and how to share.
+
+```sh
+zero agent --skill > SKILL.md
+```
+
+The skill's source is [`agent-skill/zero-engine/SKILL.md`](agent-skill/zero-engine/SKILL.md).
+Each release renders it into a ChatGPT plugin (skills only), a Grok Build plugin
+(the skill and `zero mcp`) and the last section of origozero.ai's `/agents.md`;
+[`dist-publishing/README.md`](dist-publishing/README.md) has the packages.
+
 ## First run with an account
 
 Three commands and one approval take a machine with Node 20 or newer to a running
@@ -486,12 +503,12 @@ Four plugin directories read a manifest from the root of this repository:
 | Codex plugins | `.codex-plugin/plugin.json` | `skills/`, `dist-publishing/codex-plugin/.mcp.json` |
 | Cursor Marketplace | `.cursor-plugin/marketplace.json` | the bundle in `dist-publishing/cursor-plugin/` |
 
-Nothing generates these files or the bundles under [`dist-publishing/`](dist-publishing/README.md). `tests/directory-manifests.test.ts` runs in CI and fails when a root manifest and its bundle disagree, when a path one of them names does not resolve, or when a bundle's copy of `skills/` differs from the original.
+Nothing generates these files or the bundles under [`dist-publishing/`](dist-publishing/README.md), except the Zero skill's packages: `dist-publishing/chatgpt-plugin/`, `dist-publishing/grok-plugin/` and `dist-publishing/agents-md/keep-zero.md` are rendered from `agent-skill/zero-engine/SKILL.md`, its logo and `package.json`'s version by `node tools/render-agent-plugins.mjs` (after `npm run build`). `tests/directory-manifests.test.ts` runs in CI and fails when a root manifest and its bundle disagree, when a path one of them names does not resolve, or when a bundle's copy of `skills/` differs from the original; `tests/agent-plugins.test.ts` fails when a rendered file differs from what its source renders.
 
 ## Releasing
 
-1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it.
-2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version.
+1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it, then `npm run build && node tools/render-agent-plugins.mjs` to carry the version into the ChatGPT and Grok Build plugins.
+2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version. Beside it, the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`.
 
 Publishing authenticates with npm trusted publishing when `@origozero/zeromind` and `@origozero/zero` name `OrigoZero/zeromind-plugin`'s `publish.yml` as their trusted publisher, and otherwise with the `NPM_TOKEN` secret, a token that can publish every package of the `@origozero` npm org.
 
