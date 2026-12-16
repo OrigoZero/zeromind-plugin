@@ -12,6 +12,7 @@ import { FIRST_RUN_HELP } from "./cli-first-run.js";
 import { EXPORT_HELP } from "./cli-export.js";
 import { SHOW_HELP } from "./cli-show.js";
 import { PREVIEW_HELP } from "./cli-preview.js";
+import { MCP_HELP } from "./cli-mcp.js";
 
 /** How long the first call waits for a command whose stdin is complete before streaming takes over. */
 const INLINE_WINDOW_MS = 10_000;
@@ -33,7 +34,7 @@ With an account (worlds in ZeroMind, publishing):
   zero new "My Game"                    create a world and open a headless engine on it
   zero publish -m "first version"       commit, push and share it
 
-${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
+${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}${MCP_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -148,6 +149,42 @@ function required(args: string[], index: number, flag: string): string {
   return value;
 }
 
+/**
+ * Stop engines as `zero close` does: the engine on this computer and this
+ * context's engines in ZeroMind, the engine on `session`, or (`all`) every
+ * engine this CLI launched. Answers what it stopped.
+ */
+export async function closeEngines(
+  options: { session?: string; all?: boolean },
+  context: string | undefined,
+): Promise<Array<Record<string, unknown>>> {
+  const { session, all } = options;
+  // The engine `zero new` started on this computer with no sign-in.
+  const closed: Array<Record<string, unknown>> = [];
+  if (!session) {
+    const { stopLocalEngine } = await import("./local-engine.js");
+    const local = await stopLocalEngine();
+    if (local) closed.push({ pid: local.pid, local: local.name });
+  }
+  const { closeEngine, runningEngines } = await import("./engine-registry.js");
+  const engines = await runningEngines();
+  // With no engine in ZeroMind running, nothing needs a sign-in to decide.
+  const conversation =
+    all || session || !engines.length ? undefined : await conversationId(remoteUrl(), context);
+  const chosen = engines.filter((e) =>
+    all ? true : session ? e.sessionId === session : e.conversation === conversation,
+  );
+  if (!chosen.length && !closed.length)
+    throw new Error(
+      engines.length
+        ? "No running engine matches; zero engines lists the ones this CLI launched."
+        : "No engine this CLI launched is running.",
+    );
+  for (const engine of chosen) await closeEngine(engine);
+  closed.push(...chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })));
+  return closed;
+}
+
 /** Run a `zero` command; host stdin is released however the command ends. */
 export async function runRemoteCli(argv: string[]): Promise<void> {
   const watch: { current?: StdinWatch } = {};
@@ -190,6 +227,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   const command = args.shift();
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(REMOTE_HELP);
+    return;
+  }
+  if (command === "mcp") {
+    const { runMcpCli } = await import("./cli-mcp.js");
+    await runMcpCli(args, context);
     return;
   }
   if (command === "export") {
@@ -255,29 +297,7 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       else throw new Error("Usage: zero [--context <agent>] close [--session <id> | --all]");
     }
     if (all && session) throw new Error("Choose --session <id> or --all");
-    // The engine `zero new` started on this computer with no sign-in.
-    const closed: Array<Record<string, unknown>> = [];
-    if (!session) {
-      const { stopLocalEngine } = await import("./local-engine.js");
-      const local = await stopLocalEngine();
-      if (local) closed.push({ pid: local.pid, local: local.name });
-    }
-    const { closeEngine, runningEngines } = await import("./engine-registry.js");
-    const engines = await runningEngines();
-    // With no engine in ZeroMind running, nothing needs a sign-in to decide.
-    const conversation =
-      all || session || !engines.length ? undefined : await conversationId(remoteUrl(), context);
-    const chosen = engines.filter((e) =>
-      all ? true : session ? e.sessionId === session : e.conversation === conversation,
-    );
-    if (!chosen.length && !closed.length)
-      throw new Error(
-        engines.length
-          ? "No running engine matches; zero engines lists the ones this CLI launched."
-          : "No engine this CLI launched is running.",
-      );
-    for (const engine of chosen) await closeEngine(engine);
-    closed.push(...chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })));
+    const closed = await closeEngines({ session, all }, context);
     process.stdout.write(JSON.stringify({ closed }, null, 2) + "\n");
     return;
   }

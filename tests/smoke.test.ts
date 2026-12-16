@@ -10,10 +10,10 @@ describe("zeromind CLI", () => {
   it("prints help and status without a server", () => {
     const help = execFileSync("node", [BIN], { encoding: "utf8" });
     expect(help).toContain("zeromind link");
-    // What the constraint means: nothing is started here. The remote `/mcp`
-    // server the CLI writes an entry for is the thing help should name
-    // plainly, so the word itself is not what is banned.
-    expect(help).not.toMatch(/stdio|local server|spawn/i);
+    // Help starts nothing: `zero mcp`, the one command that serves over
+    // stdio, is named for an MCP host to start.
+    expect(help).toMatch(/zero mcp\s+serve the engine's tools to an MCP host over stdio/);
+    expect(help).toContain("claude mcp add zero -- zero mcp");
 
     // A config folder of its own: `status` keeps this installation's identity there.
     const config = mkdtempSync(join(tmpdir(), "zeromind-smoke-"));

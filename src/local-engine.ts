@@ -334,7 +334,14 @@ export class LocalEngineClient {
   private nextId = 1;
   constructor(private readonly engine: LocalEngine) {}
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+  /**
+   * Send one JSON-RPC request to the engine's `/engine/mcp` and answer its
+   * `result`, or its refusal as `error`.
+   */
+  async request(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<{ result?: Record<string, unknown>; error?: string }> {
     const id = this.nextId++;
     const url = `http://127.0.0.1:${this.engine.port}/engine/mcp`;
     let response: Response;
@@ -346,7 +353,7 @@ export class LocalEngineClient {
           authorization: `Bearer ${this.engine.token}`,
           "x-zero-client": LOCAL_CLIENT_ID,
         },
-        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       });
     } catch (error) {
       const why = noAnswer(error)
@@ -359,11 +366,24 @@ export class LocalEngineClient {
     }
     const body = (await response.json()) as {
       error?: { message?: string };
-      result?: { content?: unknown[]; isError?: boolean; _meta?: { zeroContent?: unknown } };
+      result?: Record<string, unknown>;
     };
-    if (!response.ok || body.error)
-      return { text: body.error?.message ?? `HTTP ${response.status}`, isError: true };
-    return localOutcome(body.result ?? {});
+    if (!response.ok || body.error) return { error: body.error?.message ?? `HTTP ${response.status}` };
+    return { result: body.result ?? {} };
+  }
+
+  async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+    const answer = await this.request("tools/call", { name, arguments: args });
+    if (answer.error !== undefined) return { text: answer.error, isError: true };
+    return localOutcome(answer.result as Parameters<typeof localOutcome>[0]);
+  }
+
+  /** The engine's tools, as its `tools/list` answers them. */
+  async listTools(): Promise<unknown[]> {
+    const answer = await this.request("tools/list", {});
+    if (answer.error !== undefined) throw new Error(answer.error);
+    const tools = answer.result?.tools;
+    return Array.isArray(tools) ? tools : [];
   }
 
   /**

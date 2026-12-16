@@ -159,13 +159,20 @@ export async function loginAgent(
   });
 }
 
+/**
+ * The credential this computer's sign-in holds now, read from disk without
+ * asking the service: the CLI agent's own, else the linked install's.
+ */
+export function currentSecret(): string | undefined {
+  const own = readState<AgentCache>(FILE);
+  if (!own) return installSecret(loadCache());
+  if (own.issuer !== issuer()) throw new Error("This CLI agent is linked to a different issuer");
+  return installSecret(own);
+}
+
 export async function cliBearer(): Promise<string> {
   const own = readState<AgentCache>(FILE);
-  let secret: string | undefined;
-  if (own) {
-    if (own.issuer !== issuer()) throw new Error("This CLI agent is linked to a different issuer");
-    secret = installSecret(own);
-  } else secret = installSecret(loadCache());
+  const secret = currentSecret();
   if (!secret)
     throw new Error(
       "Run zero login to approve an agent identity (use --no-browser on a remote computer).",

@@ -59,6 +59,38 @@ set up for the user without root when needed), and its first frames there take a
 minute. `zero run`, `zero capture` and `zero guide` reach it while it runs, and
 `zero engines` lists it.
 
+## Attach it to an MCP host: `zero mcp`
+
+`zero mcp` serves the engine's tools to an MCP host over stdio, one JSON-RPC
+message a line. Any host that starts a local server attaches it with no sign-in:
+
+```sh
+claude mcp add zero -- zero mcp
+```
+
+or, in a repository's `.mcp.json` (Cursor, Claude Code, Copilot, Devin and Agent
+SDK hosts read the same shape):
+
+```json
+{ "mcpServers": { "zero": { "command": "zero", "args": ["mcp"] } } }
+```
+
+It lists the engine's own tools (`execute`, `capture`, `guides`, `play`, `edit`,
+`read_file`, `write_file`, ...) and three of its own: `new_game` starts a game as
+`zero new` does (not signed in, a world made as this computer's guest; with
+`offline`, an engine with no world), `publish_game` saves and shares it as
+`zero publish` does, and `close_engine` stops the engine. A call to an engine tool
+before `new_game` starts the engine first, named after the working folder.
+`capture` answers an image block, so the agent sees the frame with no file in
+between. The tools reach what `zero run` reaches: the engine on this computer
+while one runs, else, signed in, the hosted ZeroMind catalogue, whose tools are
+listed too. The credential is read from this computer's sign-in on every call, so
+an entry never holds a secret that goes stale. Before the first engine has run, the
+list holds the three tools of its own, and the engine's tools join it (a
+`notifications/tools/list_changed`) once the engine starts; later sessions list
+them from the start. Everything said along the way goes to stderr and, for a call
+that asks for it, as progress.
+
 ## First run with an account
 
 Three commands and one approval take a machine with Node 20 or newer to a running
