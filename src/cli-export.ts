@@ -268,8 +268,8 @@ export async function exportCaller(
   world: string | undefined,
   connectedWorld: () => Promise<string>,
 ): Promise<ExportCaller> {
-  const { runningLocalEngine } = await import("./local-engine.js");
-  const local = runningLocalEngine();
+  const { chooseLocalEngine } = await import("./local-engine.js");
+  const local = chooseLocalEngine();
   if (local?.world && (world === undefined || world === local.world)) {
     const { storedGuest } = await import("./guest.js");
     const guest = storedGuest();
@@ -281,7 +281,7 @@ export async function exportCaller(
   }
   if (local && world === undefined)
     throw new Error(
-      `A local engine runs here ("${local.name}") with a world on this computer only, so there is nothing in ZeroMind to export. zero close stops it; then zero new "<name>" with no --offline makes a world in ZeroMind (as this computer's guest when nobody signed in), which zero publish shares and zero export --web writes out.`,
+      `The local engine "${local.name}" runs with a world on this computer only, so there is nothing in ZeroMind to export. zero close stops it; then zero new "<name>" with no --offline makes a world in ZeroMind (as this computer's guest when nobody signed in), which zero publish shares and zero export --web writes out.`,
     );
   const { cliBearer } = await import("./cli-agent.js");
   const bearer = await cliBearer();

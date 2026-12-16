@@ -28,7 +28,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 - The `zero` command: npm's global folder (`npm prefix -g`), or `~/.local/bin` with the second install.
 - The engine: `zero new` downloads it once (about 100 MB) into the CLI's data folder and reuses it. `zero engine status` prints where it is and which version. When the home folder is held in memory, the CLI keeps the engine on the work disk and says where.
-- The game: a world in ZeroMind, made as this computer's guest when you are not signed in (offline on this computer when ZeroMind cannot be reached). `zero status` names the engine and its world; `zero engines` lists the engines still running.
+- The game: a world in ZeroMind, made as this computer's guest when you are not signed in (offline on this computer when ZeroMind cannot be reached), and a folder named after it in the working folder (`./my-game`; `--dir` names another), which holds the game's files when it runs offline. `zero status` names the engine and its world; `zero engines` lists the engines that run, and the ones that stopped with why.
 
 ## Build
 
@@ -67,9 +67,11 @@ zero publish -m "first version"   # save the world and print its links
 
 Not signed in, `zero publish` prints a play link (plays in a browser, on a phone too, with no account, for 7 days) and a claim link (keeps the world in the person's own ZeroMind account). Give the person both. `zero export --web ./site` then writes the published game as a static web folder for any static site host. To publish into an account, a person approves this computer once: `zero login --no-browser`.
 
-## Finish
+## Finish, and come back
 
-`zero close` stops the engine. When something fails, `zero doctor` checks Node, the network, the engine, its libraries and the renderer; `zero logs` shows the engine's newest log lines.
+`zero close` stops the engine. An engine also stops itself after an hour with no command. `zero open ./my-game` starts it again on the same game, in this session or a later one; each start checks what the engine needs from the computer and puts back what a system update removed.
+
+Each game has its own engine. With two running (two games, or two agents on one computer), name the one a command means: `zero --engine "My Game" run 'return 1'`, or `export ZERO_ENGINE="My Game"` in that shell. `zero update` installs the newest engine; `zero engine list` shows the installed versions and their sizes. When something fails, `zero doctor` checks Node, the network, the engine, its libraries and the renderer; `zero logs` shows the engine's newest log lines.
 
 If your host takes MCP servers, `zero mcp` serves the same engine tools over stdio: `{"command":"zero","args":["mcp"]}`.
 

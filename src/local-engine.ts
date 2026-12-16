@@ -1,13 +1,20 @@
-// An engine on this computer that needs no sign-in: the CLI starts the
-// installed engine offline as a sub-client, which serves its tools on a
-// loopback port to requests carrying a token only this CLI holds, and `zero
-// run`, `zero capture` and `zero guide` call it there. A keeper process holds
-// the engine's stdin open (a sub-client ends when its stdin closes) and writes
-// the state file the commands read: the engine's process, its port and token.
+// The engines on this computer that need no sign-in: the CLI starts the
+// installed engine as a sub-client, which serves its tools on a loopback port
+// to requests carrying a token only this CLI holds, and `zero run`, `zero
+// capture` and the rest call it there. A keeper process holds the engine's
+// stdin open (a sub-client ends when its stdin closes) and writes the state
+// file the commands read: the engine's process, its port and token.
+//
+// Several engines run side by side, one per game, each addressed by its
+// game's name: all of a person's agents may share one computer. Each has a
+// folder of its own under the data root (`local-engines/<id>/`) holding its
+// state, its log and its start lock. A command names the engine it means
+// (`--engine <name>`, or `ZERO_ENGINE`), or reaches the only one that runs;
+// with two running and none named, it names them and does nothing.
 
 import { spawn } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
-import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -15,20 +22,51 @@ import { dataDir } from "./config.js";
 import type { ToolOutcome } from "./mcp-client.js";
 import { noAnswer, unreachableReason } from "./network.js";
 
-/** The file the keeper states the local engine in. */
-export const localEngineStatePath = () => join(dataDir(), "local-engine.json");
+/** The folder that holds one folder per local engine. */
+export const localEnginesRoot = () => join(dataDir(), "local-engines");
 
-/** The log the local engine writes its output to. */
-export const localEngineLogPath = () => join(dataDir(), "local-engine.log");
+/**
+ * The id a game's engine goes by on this computer: its name in lower case,
+ * every run of other characters a `-`. Names that differ only in case and
+ * punctuation are one engine.
+ */
+export function engineId(name: string): string {
+  const id = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/, "");
+  return id || "game";
+}
 
-/** The id the local engine is reached by: the client its calls run as (`user`, `agent` and `default` are reserved). */
+/** The folder of the engine `id`. */
+export const localEngineDir = (id: string) => join(localEnginesRoot(), id);
+
+/** The file the keeper states the engine `id` in. */
+export const localEngineStatePath = (id: string) => join(localEngineDir(id), "state.json");
+
+/** The log the engine `id` writes its output to. */
+export const localEngineLogPath = (id: string) => join(localEngineDir(id), "engine.log");
+
+/** The id a local engine is reached by: the client its calls run as (`user`, `agent` and `default` are reserved). */
 export const LOCAL_CLIENT_ID = "local";
+
+/** The environment variable that names the engine a shell's commands reach. */
+export const ENGINE_ENV = "ZERO_ENGINE";
 
 /** What the keeper states about the engine it holds. */
 export type LocalEngine = {
+  /** The engine's id ({@link engineId} of its name). */
+  id: string;
   name: string;
   /** The ZeroMind world the engine is live in, when it is in one (a guest's). */
   world?: string;
+  /** The folder the game's world is kept in, when it has one. */
+  dir?: string;
+  /** The engine executable it runs. */
+  binary?: string;
   pid: number;
   keeper: number;
   /** When each process started, as the kernel states it, where it does (Linux). */
@@ -37,12 +75,28 @@ export type LocalEngine = {
   port: number;
   token: string;
   softwareRendering: boolean;
+  /** Minutes with no call after which the engine stops itself. */
+  idleMinutes?: number;
   log: string;
   startedAt: string;
 };
 
 /** What the keeper states when the engine ended before it served. */
-type Ended = { name: string; exited: number | string; log: string };
+type Ended = { id: string; name: string; exited: number | string; log: string };
+
+/** What the keeper states when an engine that served has stopped: why, and what brings it back. */
+export type StoppedEngine = {
+  id: string;
+  name: string;
+  world?: string;
+  dir?: string;
+  /** Why it stopped, as the engine said it, else how its process ended. */
+  stopped: string;
+  stoppedAt: string;
+  log: string;
+};
+
+type State = LocalEngine | Ended | StoppedEngine;
 
 /**
  * Whether process `pid` still runs. A zombie (ended, and not yet reaped by its
@@ -90,27 +144,127 @@ function same(pid: number, start: string | undefined): boolean {
   return start === undefined || processStart(pid) === undefined || processStart(pid) === start;
 }
 
-function readState(): LocalEngine | Ended | undefined {
+function readState(id: string): State | undefined {
   try {
-    return JSON.parse(readFileSync(localEngineStatePath(), "utf8")) as LocalEngine | Ended;
+    return JSON.parse(readFileSync(localEngineStatePath(id), "utf8")) as State;
   } catch {
     return undefined;
   }
 }
 
-/** The local engine, when one runs. */
-export function runningLocalEngine(): LocalEngine | undefined {
-  const state = readState();
-  if (!state || !("port" in state)) return undefined;
-  return same(state.pid, state.pidStart) ? state : undefined;
+/** The ids of the engines that have a folder here. */
+function engineIds(): string[] {
+  try {
+    return readdirSync(localEnginesRoot(), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
 }
 
-/** The lock a starting local engine holds, so a second start waits for none and starts none. */
-const startLockPath = () => join(dataDir(), "local-engine.lock");
+/** Whether a state states an engine whose processes still run. */
+function runs(state: State | undefined): state is LocalEngine {
+  return Boolean(state && "port" in state && same(state.pid, state.pidStart));
+}
 
-/** Take the start lock, or say who holds it. */
-function takeStartLock(): () => void {
-  const path = startLockPath();
+/** The local engines that run, by name. */
+export function runningLocalEngines(): LocalEngine[] {
+  return engineIds()
+    .map(readState)
+    .filter(runs)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The local engines that served and have stopped, each with why. An engine
+ * whose processes ended without the keeper saying so (the computer restarted)
+ * is stopped too.
+ */
+export function stoppedLocalEngines(): StoppedEngine[] {
+  const stopped: StoppedEngine[] = [];
+  for (const id of engineIds()) {
+    const state = readState(id);
+    if (!state) continue;
+    if ("stopped" in state) stopped.push(state);
+    else if ("port" in state && !same(state.pid, state.pidStart))
+      stopped.push({
+        id: state.id ?? id,
+        name: state.name,
+        ...(state.world ? { world: state.world } : {}),
+        ...(state.dir ? { dir: state.dir } : {}),
+        stopped: "its process is gone (the computer restarted, or it was ended)",
+        stoppedAt: "",
+        log: state.log,
+      });
+  }
+  return stopped;
+}
+
+/** The local engine named `name` (by its name or its id), when it runs. */
+export function localEngineNamed(name: string): LocalEngine | undefined {
+  const state = readState(engineId(name));
+  return runs(state) ? state : undefined;
+}
+
+/** How a command names one engine, for the engines that run. */
+export const engineFlag = (name: string) => `--engine ${JSON.stringify(name)}`;
+
+/**
+ * What brings a stopped engine's game back: `zero open` on its folder, or on
+ * its name when it has none.
+ */
+export const reopenCommand = (engine: { name: string; dir?: string }) =>
+  `zero open ${engine.dir ? shellWord(engine.dir) : JSON.stringify(engine.name)}`;
+
+/** `path` as one shell word, relative to the working directory when it is inside it. */
+function shellWord(path: string): string {
+  const here = process.cwd();
+  const shown = path === here ? "." : path.startsWith(here + "/") ? `./${path.slice(here.length + 1)}` : path;
+  return /^[A-Za-z0-9_./+-]+$/.test(shown) ? shown : `'${shown.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A local engine that does not run, said with why it stopped and what brings it back. */
+export class NoSuchEngine extends Error {}
+
+/**
+ * The local engine a command reaches: the one `name` (or `ZERO_ENGINE`)
+ * names, else the only one that runs. Answers nothing when none runs and
+ * none is named. Refuses a name no running engine has, saying why it stopped
+ * when it did, and refuses to choose between several.
+ */
+export function chooseLocalEngine(name: string | undefined = process.env[ENGINE_ENV] || undefined): LocalEngine | undefined {
+  if (name) {
+    const engine = localEngineNamed(name);
+    if (engine) return engine;
+    const stopped = stoppedLocalEngines().find((e) => e.id === engineId(name));
+    const running = runningLocalEngines();
+    throw new NoSuchEngine(
+      stopped
+        ? `The engine "${stopped.name}" stopped: ${stopped.stopped}. ${reopenCommand(stopped)} brings the game back.`
+        : `No engine named "${name}" runs on this computer${running.length ? `; the ones that run: ${running.map((e) => `"${e.name}"`).join(", ")}` : ""}. zero engines lists them.`,
+    );
+  }
+  const running = runningLocalEngines();
+  if (running.length <= 1) return running[0];
+  throw new NoSuchEngine(
+    `${running.length} engines run on this computer (${running.map((e) => `"${e.name}"`).join(", ")}), so a command names the one it means: zero ${engineFlag(running[0].name)} <command>, or ${ENGINE_ENV}=${shellWord(running[0].name)} in this shell's environment.`,
+  );
+}
+
+/** The local engine a command reaches when one runs and it is not ambiguous, else nothing. */
+export function runningLocalEngine(name?: string): LocalEngine | undefined {
+  try {
+    return chooseLocalEngine(name);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Take the start lock of engine `id`, or say who holds it. */
+function takeStartLock(id: string, name: string): () => void {
+  const path = join(localEngineDir(id), "start.lock");
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fd = openSync(path, "wx", 0o600);
@@ -121,20 +275,23 @@ function takeStartLock(): () => void {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const holder = Number(readFileSync(path, "utf8"));
       if (Number.isInteger(holder) && holder > 0 && alive(holder))
-        throw new Error(`A local engine is already starting (zero new, process ${holder}); wait for it, or zero close.`);
+        throw new Error(`The engine "${name}" is already starting (process ${holder}); wait for it.`);
       rmSync(path, { force: true });
     }
   }
   throw new Error(`Could not take ${path}`);
 }
 
-/** Refuse to start a second local engine, before anything is installed. */
-export function assertNoLocalEngine(): void {
-  const running = runningLocalEngine();
-  if (running) throw new Error(`A local engine already runs ("${running.name}"); zero close stops it.`);
+/** Refuse to start an engine for a game whose engine runs, before anything is installed. */
+export function assertNoLocalEngine(name: string): void {
+  const running = localEngineNamed(name);
+  if (running)
+    throw new Error(
+      `The engine "${running.name}" already runs; zero ${engineFlag(running.name)} <command> reaches it, zero close ${engineFlag(running.name)} stops it, and a game of another name starts an engine of its own.`,
+    );
 }
 
-/** The last lines of the local engine's log. */
+/** The last lines of a local engine's log. */
 export async function logTail(path: string, lines = 15): Promise<string> {
   try {
     return (await readFile(path, "utf8")).trimEnd().split("\n").slice(-lines).join("\n");
@@ -152,6 +309,8 @@ export type LocalStartOptions = {
   idleMinutes?: number;
   /** A ZeroMind world to go live in, as the identity `userToken` names; else the engine starts offline. */
   world?: string;
+  /** The folder the game's world is kept in (`--world-dir`): offline, the world itself; live, what an empty world starts from. */
+  dir?: string;
   /** The `ses_` the engine connects to `world` with, handed over in its environment. */
   userToken?: string;
   /** How a new `world` starts when this boot first seeds it, or how the offline session starts (`--world-start`), where the engine takes it. */
@@ -160,24 +319,26 @@ export type LocalStartOptions = {
   waitMs?: number;
 };
 
-/** Start the installed engine offline as a local sub-client and wait until it serves. */
+/** Start the installed engine as a local sub-client named `options.name` and wait until it serves. */
 export async function startLocalEngine(
   options: LocalStartOptions,
   env: NodeJS.ProcessEnv,
   log: (line: string) => void,
 ): Promise<LocalEngine> {
-  await mkdir(dataDir(), { recursive: true });
-  const release = takeStartLock();
+  const id = engineId(options.name);
+  await mkdir(localEngineDir(id), { recursive: true });
+  const release = takeStartLock(id, options.name);
   try {
-    assertNoLocalEngine();
-    rmSync(localEngineStatePath(), { force: true });
-    return await launch(options, env, log);
+    assertNoLocalEngine(options.name);
+    rmSync(localEngineStatePath(id), { force: true });
+    return await launch(id, options, env, log);
   } finally {
     release();
   }
 }
 
 async function launch(
+  id: string,
   options: LocalStartOptions,
   env: NodeJS.ProcessEnv,
   log: (line: string) => void,
@@ -185,6 +346,7 @@ async function launch(
   const args = [
     "--subclient",
     ...(options.world ? ["--world-guid", options.world] : ["--offline"]),
+    ...(options.dir ? ["--world-dir", options.dir] : []),
     ...(options.worldStart ? ["--world-start", options.worldStart] : []),
     "--headless",
     "--headless-width",
@@ -195,6 +357,8 @@ async function launch(
     ...(options.idleMinutes ? ["--exit-after-idle-minutes", String(options.idleMinutes)] : []),
   ];
   const keeper = join(dirname(fileURLToPath(import.meta.url)), "local-engine-keeper.js");
+  const statePath = localEngineStatePath(id);
+  const logPath = localEngineLogPath(id);
   const child = spawn(process.execPath, [keeper], {
     detached: true,
     stdio: "ignore",
@@ -211,13 +375,16 @@ async function launch(
       // which every process on the computer can read.
       ...(options.world && options.userToken ? { ZERO_SUBCLIENT_USER_TOKEN: options.userToken } : {}),
       ZERO_LOCAL_ENGINE: JSON.stringify({
+        id,
         name: options.name,
         ...(options.world ? { world: options.world } : {}),
+        ...(options.dir ? { dir: options.dir } : {}),
         binary: options.binary,
         args,
-        state: localEngineStatePath(),
-        log: localEngineLogPath(),
+        state: statePath,
+        log: logPath,
         softwareRendering: options.softwareRendering,
+        ...(options.idleMinutes ? { idleMinutes: options.idleMinutes } : {}),
       }),
     },
   });
@@ -228,7 +395,7 @@ async function launch(
   const deadline = Date.now() + (options.waitMs ?? 600_000);
   let nextNote = Date.now() + 20_000;
   for (;;) {
-    const state = readState();
+    const state = readState(id);
     if (state && "port" in state) return state;
     if (state && "exited" in state)
       throw new Error(
@@ -236,13 +403,13 @@ async function launch(
       );
     if (keeperEnded !== undefined)
       throw new Error(
-        `The process that holds the local engine ended (${keeperEnded}) before the engine served. The log ends:\n${await logTail(localEngineLogPath())}`,
+        `The process that holds the local engine ended (${keeperEnded}) before the engine served. The log ends:\n${await logTail(logPath)}`,
       );
     if (Date.now() > deadline) {
       // An engine that serves after this would run with no one to reach it.
       if (child.pid !== undefined && alive(child.pid)) process.kill(child.pid, "SIGTERM");
       throw new Error(
-        `The local engine did not serve within ${Math.round((options.waitMs ?? 600_000) / 1000)} s and was stopped. Its log ends:\n${await logTail(localEngineLogPath())}`,
+        `The local engine did not serve within ${Math.round((options.waitMs ?? 600_000) / 1000)} s and was stopped. Its log ends:\n${await logTail(logPath)}`,
       );
     }
     if (Date.now() > nextNote) {
@@ -253,19 +420,23 @@ async function launch(
   }
 }
 
-/** Stop the local engine, if one runs; answers the one it stopped. */
-export async function stopLocalEngine(): Promise<LocalEngine | undefined> {
-  const engine = runningLocalEngine();
-  if (!engine) {
+/**
+ * Stop local engine `engine`: its processes end and its state goes, its log
+ * stays. Answers it, or nothing when it had stopped already.
+ */
+export async function stopLocalEngine(engine: LocalEngine | StoppedEngine): Promise<LocalEngine | undefined> {
+  const id = engine.id;
+  const state = readState(id);
+  if (!runs(state)) {
     // A state the keeper left behind names no live engine of ours.
-    rmSync(localEngineStatePath(), { force: true });
+    rmSync(localEngineStatePath(id), { force: true });
     return undefined;
   }
   // SIGTERM to the keeper closes the engine's stdin, which ends a sub-client;
   // what is still alive after that is killed, and only what is ours.
   const ours: Array<[number, string | undefined]> = [
-    [engine.keeper, engine.keeperStart],
-    [engine.pid, engine.pidStart],
+    [state.keeper, state.keeperStart],
+    [state.pid, state.pidStart],
   ];
   for (const [pid, start] of ours) {
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
@@ -280,8 +451,8 @@ export async function stopLocalEngine(): Promise<LocalEngine | undefined> {
     }
     if (same(pid, start)) throw new Error(`Could not stop the local engine's process ${pid}.`);
   }
-  rmSync(localEngineStatePath(), { force: true });
-  return engine;
+  rmSync(localEngineStatePath(id), { force: true });
+  return state;
 }
 
 /** A result's text blocks, joined. */
@@ -360,7 +531,7 @@ export class LocalEngineClient {
         ? unreachableReason(url, error).detail
         : (error as Error).message;
       throw new Error(
-        `The local engine did not answer: ${why}. zero engines shows whether it runs; its log is ${this.engine.log}`,
+        `The local engine "${this.engine.name}" did not answer: ${why}. zero engines shows whether it runs; its log is ${this.engine.log}`,
         { cause: error },
       );
     }

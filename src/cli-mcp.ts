@@ -5,12 +5,16 @@
 // this computer while one runs, else, signed in, the hosted ZeroMind
 // catalogue; with neither, the engine starts on first use, as `zero new`
 // starts it. Three tools of its own start, publish and stop a game.
+//
+// A server reaches one engine on this computer: the one `zero --engine <name>
+// mcp` (or `ZERO_ENGINE`) names, the one its new_game started, or else the
+// only one that runs.
 
 import { createInterface } from "node:readline";
 import { basename, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { ToolOutcome } from "./mcp-client.js";
-import { LocalEngineClient, runningLocalEngine } from "./local-engine.js";
+import { ENGINE_ENV, LocalEngineClient, chooseLocalEngine, localEngineNamed } from "./local-engine.js";
 import { saveEngineTools, savedEngineTools } from "./engine-tools.js";
 
 export const MCP_HELP = `zero mcp                                  serve the engine's tools to an MCP host over stdio:
@@ -221,7 +225,12 @@ export class ZeroMcpServer {
    * host always holds this server's own tools and the engine's.
    */
   private async tools(): Promise<unknown[]> {
-    const local = this.deps.local();
+    let local: ReturnType<McpDeps["local"]>;
+    try {
+      local = this.deps.local();
+    } catch (error) {
+      this.log((error as Error).message);
+    }
     let engine: unknown[] | undefined;
     if (local) {
       try {
@@ -325,7 +334,13 @@ export class ZeroMcpServer {
       throw new Error("offline is true or false");
     if (this.starting)
       throw new Error("An engine is starting already; wait for it, then call the engine's tools.");
-    const running = this.deps.local();
+    let running: ReturnType<McpDeps["local"]>;
+    try {
+      running = this.deps.local();
+    } catch {
+      // Several engines of other games run here, none of them this server's: this game starts its own.
+      running = undefined;
+    }
     if (running)
       throw new Error(
         "An engine already runs for a game; close_engine stops it, then new_game starts the next.",
@@ -399,7 +414,9 @@ export function cliDeps(context: string | undefined, log: (line: string) => void
   };
   return {
     local: () => {
-      const engine = runningLocalEngine();
+      // The engine this server started or was given, else the only one that runs.
+      const pinned = process.env[ENGINE_ENV] || undefined;
+      const engine = pinned ? localEngineNamed(pinned) : chooseLocalEngine();
       if (!engine) return undefined;
       const client = new LocalEngineClient(engine);
       return {
@@ -443,13 +460,14 @@ export function cliDeps(context: string | undefined, log: (line: string) => void
     },
     start: async (options, startLog) => {
       const { startGame } = await import("./cli-first-run.js");
-      return (
-        await startGame(
-          { name: options.name, ...(options.offline ? { offline: true } : {}) },
-          context,
-          startLog,
-        )
-      ).result;
+      const started = await startGame(
+        { name: options.name, ...(options.offline ? { offline: true } : {}) },
+        context,
+        startLog,
+      );
+      // Every later call of this server reaches the engine it started.
+      if (started.local) process.env[ENGINE_ENV] = options.name;
+      return started.result;
     },
     publish: async (options, publishLog) => {
       const { engineClient, assertPublishable, publishOn } = await import("./cli-first-run.js");

@@ -20,7 +20,31 @@ zero run 'return 1 + 1'     # run Luau in it (a file: zero run game.luau)
 zero capture -o shot.png    # save what it renders
 zero publish -m "v1"        # save it; prints a play link and a claim link
 zero close                  # stop it
+zero open ./my-game         # start it again, in this session or a later one
 ```
+
+## A computer that stays
+
+On a computer an agent keeps across sessions (a Grok Bot computer, a ChatGPT
+dot), the engine installed once keeps working:
+
+- Every engine start checks what the engine needs from the computer (its
+  libraries, and the CPU driver the CLI set up) and puts back what a platform
+  image update removed, saying in one line what it put back.
+- Each game has its own engine, named after the game. With several running (all
+  of a person's agents may share one computer), a command names the one it means
+  with `zero --engine "<game>" <command>` or `ZERO_ENGINE`, and refuses to choose
+  when none is named. `zero engines` lists the engines that run and the ones that
+  stopped, with why.
+- An engine stops after 60 minutes with no command (`--idle-minutes`). `zero open
+  ./my-game` (or `zero open "My Game"`) starts it again on the same game: the
+  game's folder, which holds its files when it runs offline, or its world in
+  ZeroMind.
+- `zero update` installs the newest engine in place of the installed one and
+  names the engines still running on the older version. `zero engine list` shows
+  the installed versions, their sizes and the engines running from each; an
+  install keeps the current version and the one before it, and `zero engine
+  prune` removes every version no engine runs from but the current one.
 
 ## Play, watch and check the game
 

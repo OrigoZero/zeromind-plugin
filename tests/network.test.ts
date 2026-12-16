@@ -269,7 +269,7 @@ it("a local engine that does not answer says why at once (#96)", async () => {
   });
   const started = Date.now();
   await expect(client.callTool("execute", { code: "return 1" })).rejects.toThrow(
-    `The local engine did not answer: 127.0.0.1:${port} did not answer (ECONNREFUSED)`,
+    `The local engine "probe" did not answer: 127.0.0.1:${port} did not answer (ECONNREFUSED)`,
   );
   expect(Date.now() - started).toBeLessThan(2000);
 });

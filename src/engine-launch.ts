@@ -226,11 +226,21 @@ export class LogFollower {
  * current is used at once, a newer release is installed. When the release
  * feed cannot be read, the installed engine is used and the reason is named;
  * with none installed, an engine the system registered is used.
+ *
+ * Either way, what the engine needs from this computer (its libraries and the
+ * driver the CLI set up for it) is checked, and put back where it is gone.
  */
 export async function launchableEngine(
   explicit: string | undefined,
   log: (line: string) => void,
 ): Promise<string> {
+  const binary = await chooseEngine(explicit, log);
+  const { repairRuntime } = await import("./runtime-repair.js");
+  await repairRuntime(log);
+  return binary;
+}
+
+async function chooseEngine(explicit: string | undefined, log: (line: string) => void): Promise<string> {
   if (explicit ?? process.env.ZERO_ENGINE_BIN) return (await findEngine(explicit))!;
   try {
     return (await installEngine({ log })).binary;
@@ -249,7 +259,7 @@ export async function launchableEngine(
 }
 
 /** How long a headless engine the CLI launches may go unused before it stops, in minutes. */
-export const DEFAULT_HEADLESS_IDLE_MINUTES = 90;
+export const DEFAULT_HEADLESS_IDLE_MINUTES = 60;
 
 const acceptedArguments = new Map<string, Promise<string>>();
 

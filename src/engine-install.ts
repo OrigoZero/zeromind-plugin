@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { createWriteStream, existsSync } from "node:fs";
 import {
   chmod,
+  lstat,
   mkdir,
   readFile,
   readdir,
@@ -105,12 +106,22 @@ const inside = (directory: string, path: string): boolean => {
  * The current version and any version a running engine was launched from stay.
  * Answers the directories removed.
  */
+/** The executables the engines this CLI started run from: in ZeroMind sessions and on this computer. */
+export async function engineBinariesInUse(): Promise<string[]> {
+  const { runningLocalEngines } = await import("./local-engine.js");
+  return [
+    ...(await runningEngines()).map((e) => e.binary),
+    ...runningLocalEngines().flatMap((e) => (e.binary ? [e.binary] : [])),
+  ];
+}
+
 export async function pruneEngines(
   root: string,
   current: EngineInstall,
   log: (line: string) => void,
+  keep = KEPT_ENGINE_VERSIONS,
 ): Promise<string[]> {
-  const running = (await runningEngines()).map((e) => e.binary);
+  const running = await engineBinariesInUse();
   const used = (directory: string) =>
     inside(directory, current.binary) || running.some((binary) => inside(directory, binary));
   const removed: string[] = [];
@@ -142,7 +153,7 @@ export async function pruneEngines(
   let others = 0;
   for (const v of versions) {
     if (used(v.directory)) continue;
-    if (others < KEPT_ENGINE_VERSIONS - 1) others++;
+    if (others < keep - 1) others++;
     else await remove(v.directory);
   }
   const legacy = legacyEngineRoot();
@@ -156,8 +167,68 @@ export async function pruneEngines(
     await rmdir(legacy).catch(() => undefined);
   }
   if (removed.length)
-    log(`Removed ${removed.length} older engine ${removed.length === 1 ? "version" : "versions"}.`);
+    log(`Removed ${removed.length} older engine ${removed.length === 1 ? "version" : "versions"}: ${removed.map((d) => basename(d)).join(", ")}.`);
   return removed;
+}
+
+/** The bytes the files under `path` hold, links counted as links. */
+export async function folderBytes(path: string): Promise<number> {
+  let total = 0;
+  const pending = [path];
+  while (pending.length) {
+    const at = pending.pop()!;
+    let info;
+    try {
+      info = await lstat(at);
+    } catch {
+      continue;
+    }
+    if (info.isDirectory()) {
+      for (const name of await readdir(at).catch(() => [] as string[])) pending.push(join(at, name));
+    } else total += info.size;
+  }
+  return total;
+}
+
+/** An installed engine version, as `zero engine list` shows it. */
+export type InstalledVersion = {
+  version: string;
+  platform: string;
+  directory: string;
+  bytes: number;
+  size: string;
+  current: boolean;
+  /** How many engines this CLI started run from it. */
+  running: number;
+};
+
+/** `bytes` for a person: MiB, or GiB past a thousand of them. */
+export function sizeText(bytes: number): string {
+  const mib = bytes / 1048576;
+  return mib >= 1000 ? `${(mib / 1024).toFixed(1)} GiB` : `${Math.round(mib)} MiB`;
+}
+
+/** The engine versions installed under `root`, newest first, with their sizes and what runs from each. */
+export async function installedVersions(root: string = engineRoot()): Promise<InstalledVersion[]> {
+  const current = await installedEngine();
+  const running = await engineBinariesInUse();
+  const versions: InstalledVersion[] = [];
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const match = VERSION_DIRECTORY.exec(name);
+    if (!match) continue;
+    const directory = join(root, name);
+    const bytes = await folderBytes(directory);
+    versions.push({
+      version: match[2],
+      platform: match[1],
+      directory,
+      bytes,
+      size: sizeText(bytes),
+      current: Boolean(current && inside(directory, current.binary)),
+      running: running.filter((binary) => inside(directory, binary)).length,
+    });
+  }
+  return versions.sort((a, b) => compareVersions(b.version, a.version));
 }
 
 /**
@@ -489,10 +560,60 @@ export async function installEngine(
   }
 }
 
+/**
+ * Install the newest engine release in place of the installed one, as
+ * `zero update` does: the release replaces the current engine, older
+ * versions no engine runs from are removed, and the engines that run on an
+ * older version are named with what moves them.
+ */
+export async function updateEngine(log: (line: string) => void): Promise<Record<string, unknown>> {
+  const before = await installedEngine();
+  const installed = await installEngine({ log });
+  const { repairRuntime } = await import("./runtime-repair.js");
+  await repairRuntime(log);
+  const { runningLocalEngines, reopenCommand, engineFlag } = await import("./local-engine.js");
+  const { runningEngines: hosted } = await import("./engine-registry.js");
+  const older = [
+    ...runningLocalEngines()
+      .filter((e) => e.binary && e.binary !== installed.binary)
+      .map((e) => ({
+        engine: e.name,
+        move: `zero close ${engineFlag(e.name)} && ${reopenCommand(e)}`,
+      })),
+    ...(await hosted())
+      .filter((e) => e.binary !== installed.binary)
+      .map((e) => ({ engine: e.sessionId ?? `process ${e.pid}`, world: e.world, move: `zero close --session ${e.sessionId ?? "<id>"} && zero open ${e.world} --headless` })),
+  ];
+  return {
+    version: installed.version,
+    ...(before && before.version !== installed.version ? { previous: before.version } : {}),
+    updated: !before || before.sha256 !== installed.sha256,
+    binary: installed.binary,
+    versions: (await installedVersions()).map(({ version, size, current, running }) => ({ version, size, current, running })),
+    ...(older.length
+      ? {
+          on_older_versions: older,
+          note: "These engines keep running on the version they started with until they stop; each line closes one and starts it again on the new engine, with its game.",
+        }
+      : {}),
+  };
+}
+
+/** `zero update`: the newest engine in place of the installed one. */
+export async function runUpdateCli(args: string[]): Promise<void> {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write("Usage: zero update   install the newest engine release in place of the installed one\n");
+    return;
+  }
+  if (args.length) throw new Error(`Unexpected argument: ${args[0]}\nUsage: zero update`);
+  const log = (line: string) => process.stderr.write(line + "\n");
+  process.stdout.write(JSON.stringify(await updateEngine(log), null, 2) + "\n");
+}
+
 export async function runEngineCli(args: string[]): Promise<void> {
   const [command, ...rest] = args;
   const usage =
-    "Usage: zero engine install [--version <version>] [--software-rendering] | status | doctor [--software-rendering] [--bin <path>]";
+    "Usage: zero engine install [--version <version>] [--software-rendering] | update | list | prune | status | doctor [--software-rendering] [--bin <path>]";
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(usage + "\n");
     return;
@@ -515,6 +636,54 @@ export async function runEngineCli(args: string[]): Promise<void> {
       softwareRendering,
     });
     process.stdout.write(JSON.stringify({ binary, renderer }, null, 2) + "\n");
+    return;
+  }
+  if (command === "update") {
+    await runUpdateCli(rest);
+    return;
+  }
+  if (command === "list" && rest.length === 0) {
+    const versions = await installedVersions();
+    const total = versions.reduce((sum, v) => sum + v.bytes, 0);
+    process.stdout.write(
+      JSON.stringify(
+        {
+          root: engineRoot(),
+          versions: versions.map(({ version, platform, size, bytes, current, running, directory }) => ({
+            version,
+            platform,
+            size,
+            bytes,
+            current,
+            running,
+            directory,
+          })),
+          total: sizeText(total),
+          note: `zero update installs the newest release and keeps the one before it; zero engine prune removes every version but the current one and those an engine runs from.`,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    return;
+  }
+  if (command === "prune" && rest.length === 0) {
+    const current = await installedEngine();
+    if (!current) throw new Error("No engine is installed; zero engine install installs one.");
+    const before = await installedVersions();
+    const removed = await pruneEngines(engineRoot(), current, (line) => process.stderr.write(line + "\n"), 1);
+    const freed = before.filter((v) => removed.includes(v.directory)).reduce((sum, v) => sum + v.bytes, 0);
+    process.stdout.write(
+      JSON.stringify(
+        {
+          removed: before.filter((v) => removed.includes(v.directory)).map((v) => ({ version: v.version, size: v.size })),
+          freed: sizeText(freed),
+          kept: (await installedVersions()).map(({ version, size, current, running }) => ({ version, size, current, running })),
+        },
+        null,
+        2,
+      ) + "\n",
+    );
     return;
   }
   if (command === "status" && rest.length === 0) {
