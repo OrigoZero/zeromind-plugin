@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "zero-engine",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "description": "Make, play and share 3D games with Zero Engine from your computer's shell: the agent installs the zero command, builds the game in Luau, shows a picture and shares a link that plays on a phone with no account.",
   "author": {
     "name": "OrigoZero",
@@ -45,7 +45,7 @@
         "logo": "./assets/logo.png"
       },
       "publication": {
-        "release_notes": "Zero Engine 0.9.10: the skill for making, playing and sharing games with the zero command."
+        "release_notes": "Zero Engine 0.9.11: the skill for making, playing and sharing games with the zero command."
       }
     }
   }

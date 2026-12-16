@@ -1,6 +1,6 @@
 {
   "name": "zero-engine",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "description": "Make, play and share 3D games with Zero Engine from your computer's shell: the agent installs the zero command, builds the game in Luau, shows a picture and shares a link that plays on a phone with no account.",
   "author": {
     "name": "OrigoZero",
