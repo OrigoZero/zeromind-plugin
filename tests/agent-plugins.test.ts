@@ -242,12 +242,14 @@ describe("the Grok Build plugin", () => {
 });
 
 describe("the /agents.md section", () => {
-  it("tells the agent to keep the skill, and carries it whole in a fence its code blocks cannot close", () => {
+  it("ends the guide by telling the agent to save the skill zero agent --skill prints", () => {
     const section = text(AGENTS_MD_SECTION);
     expect(section).toBe(agentsMdSection(skill));
     expect(section.startsWith("## Keep Zero for next time\n")).toBe(true);
-    expect(section).toContain("zero agent --skill");
-    expect(section).toContain("````markdown\n" + skill.trimEnd() + "\n````\n");
-    expect(skill).not.toContain("````");
+    expect(section).toContain("zero agent --skill > SKILL.md");
+    expect(section).toContain(`a skill named \`${AGENT_SKILL_NAME}\``);
+    expect(section).toContain("note or memory");
+    // origozero.ai holds /agents.md under 8 KB; this section is a small part of it.
+    expect(Buffer.byteLength(section)).toBeLessThan(1024);
   });
 });
