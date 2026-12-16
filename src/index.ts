@@ -13,6 +13,12 @@ const run = async (): Promise<void> => {
     process.stdout.write(VERSION + "\n");
     return;
   }
+  // The skill is text in the package: printing it touches no data folder.
+  if (command === "agent") {
+    const { runAgentCli } = await import("./agent-skill.js");
+    runAgentCli(argv.slice(1), (text) => process.stdout.write(text));
+    return;
+  }
   // A home folder held in memory keeps neither the engine nor the games: they go to a disk.
   const { useDurableDataRoot } = await import("./durable-dirs.js");
   const { cacheDir, defaultDataDir } = await import("./config.js");

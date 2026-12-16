@@ -1,0 +1,20 @@
+{
+  "name": "zero-engine",
+  "version": "0.9.10",
+  "description": "Make, play and share 3D games with Zero Engine from your computer's shell: the agent installs the zero command, builds the game in Luau, shows a picture and shares a link that plays on a phone with no account.",
+  "author": {
+    "name": "OrigoZero",
+    "url": "https://origozero.ai"
+  },
+  "homepage": "https://origozero.ai/agents",
+  "repository": "https://github.com/OrigoZero/zeromind-plugin",
+  "license": "MIT",
+  "keywords": [
+    "zero-engine",
+    "origozero",
+    "game-engine",
+    "3d",
+    "games",
+    "luau"
+  ]
+}
