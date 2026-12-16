@@ -80,7 +80,7 @@ zero publish -m "first version" --cover shot.png --clip clip.mp4   # save the wo
 
 `--cover` is the picture a shared link shows in a chat (with none, a world without a cover takes what the engine shows); `--clip` plays on the page for a phone whose browser cannot run the game.
 
-Not signed in, `zero publish` prints a play link (plays in a browser, on a phone too, with no account, for 7 days) and a claim link (keeps the world in the person's own ZeroMind account). Give the person both. `zero export --web ./site` then writes the published game as a static website: publish that folder with your platform's site feature (on ChatGPT: Sites) or any static host, in the batches it prints, and give the person that link too. To publish into an account, a person approves this computer once: `zero login --no-browser`.
+Sharing is one step with two results: the play link and the website (`zero export --web`). If you ask the person before sharing, ask once for both, then do both. Not signed in, `zero publish` prints a play link (plays in a browser, on a phone too, with no account, for 7 days) and a claim link (keeps the world in the person's own ZeroMind account). Give the person both. `zero export --web ./site` then writes the published game as a static website: publish that folder with your platform's site feature (on ChatGPT: Sites) or any static host, in the batches it prints, and give the person that link too. To publish into an account, a person approves this computer once: `zero login --no-browser`.
 
 ## Finish, and come back
 
