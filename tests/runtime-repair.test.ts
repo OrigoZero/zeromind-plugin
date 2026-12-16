@@ -95,10 +95,21 @@ it("reads the loader's libraries and dpkg's installed packages", () => {
     ...installedPackages("libvulkan1\tii \nmesa-vulkan-drivers:amd64\tii \nlibasound2t64\trc \n"),
   ]).toEqual(["libvulkan1", "mesa-vulkan-drivers"]);
   expect(aptCommands(["libvulkan1"], false)).toEqual([
-    { program: "sudo", args: ["-n", "apt-get", "update", "-qq"] },
+    // apt waits for a package database another apt holds rather than failing.
+    { program: "sudo", args: ["-n", "apt-get", "-o", "DPkg::Lock::Timeout=300", "update", "-qq"] },
     {
       program: "sudo",
-      args: ["-n", "apt-get", "install", "-y", "-qq", "--no-install-recommends", "libvulkan1"],
+      args: [
+        "-n",
+        "apt-get",
+        "-o",
+        "DPkg::Lock::Timeout=300",
+        "install",
+        "-y",
+        "-qq",
+        "--no-install-recommends",
+        "libvulkan1",
+      ],
     },
   ]);
 });
@@ -135,8 +146,8 @@ it("after an image update removed what the CLI installed, puts it back with sudo
     userDriver: false,
   });
   expect(ran).toEqual([
-    "sudo -n apt-get update -qq",
-    "sudo -n apt-get install -y -qq --no-install-recommends libasound2t64 libvulkan1 mesa-vulkan-drivers",
+    "sudo -n apt-get -o DPkg::Lock::Timeout=300 update -qq",
+    "sudo -n apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends libasound2t64 libvulkan1 mesa-vulkan-drivers",
   ]);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toMatch(
@@ -159,8 +170,8 @@ it("installs a library the engine cannot start without that the CLI never instal
   const lines: string[] = [];
   await repairRuntime((l) => lines.push(l), services, {});
   expect(ran).toEqual([
-    "apt-get update -qq",
-    "apt-get install -y -qq --no-install-recommends libssl3t64",
+    "apt-get -o DPkg::Lock::Timeout=300 update -qq",
+    "apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends libssl3t64",
   ]);
   // Never installed by the CLI before, it is installed, not put back.
   expect(lines).toEqual([
@@ -185,6 +196,27 @@ it("with neither root nor sudo, names what is missing in one line and installs n
   expect(lines).toEqual([
     "This computer lacks libvulkan1, which the engine needs, and could not put it back: Installing libvulkan1 takes root access or noninteractive sudo, and this computer has neither.",
   ]);
+});
+
+it("puts the user's CPU driver back even when the packages it lacks cannot be installed", async () => {
+  const { services, ran } = computer({
+    libraries: ALL_LIBRARIES.filter((l) => l !== "libvulkan.so.1"),
+    installed: [],
+  });
+  const lines: string[] = [];
+  expect(
+    await repairRuntime((l) => lines.push(l), services, {
+      packages: ["libvulkan1"],
+      userDriver: true,
+    }),
+  ).toEqual({ packages: [], userDriver: true });
+  expect(ran).toEqual(["user driver"]);
+  expect(lines).toEqual([
+    expect.stringMatching(/^This computer lacks libvulkan1, which the engine needs, and could not put it back/),
+    expect.stringContaining(": the CPU Vulkan driver unpacked for this user."),
+  ]);
+  // Nothing was installed, so nothing new is kept as installed.
+  expect(readRuntimeRecord()).toEqual({});
 });
 
 it("unpacks the user's CPU driver again when it is gone, and leaves a computer that lacks nothing alone", async () => {

@@ -99,13 +99,6 @@ const inside = (directory: string, path: string): boolean => {
   return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
 };
 
-/**
- * Keep the current engine version and the newest one before it, and remove
- * the other versions of the current channel, every version a channel other than the current one
- * left, and the versions an older CLI kept in the configuration directory.
- * The current version and any version a running engine was launched from stay.
- * Answers the directories removed.
- */
 /** The executables the engines this CLI started run from: in ZeroMind sessions and on this computer. */
 export async function engineBinariesInUse(): Promise<string[]> {
   const { runningLocalEngines } = await import("./local-engine.js");
@@ -115,6 +108,14 @@ export async function engineBinariesInUse(): Promise<string[]> {
   ];
 }
 
+/**
+ * Keep the current engine version and the `keep - 1` newest before it (by
+ * default the one before it), and remove the other versions of the current
+ * channel, every version a channel other than the current one left, and the
+ * versions an older CLI kept in the configuration directory. The current
+ * version and any version a running engine was launched from stay. Answers
+ * the directories removed.
+ */
 export async function pruneEngines(
   root: string,
   current: EngineInstall,

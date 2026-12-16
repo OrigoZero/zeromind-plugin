@@ -246,13 +246,22 @@ export async function runtimeLack(
   return lack;
 }
 
+/**
+ * The option that has apt wait for the package database another apt holds
+ * (another agent's engine start, the platform's own upgrade after an image
+ * update) instead of failing at once.
+ */
+export const APT_LOCK_WAIT = ["-o", "DPkg::Lock::Timeout=300"];
+
 /** The commands that install `packages` on a Debian-family system, as root or through `sudo -n`. */
 export function aptCommands(
   packages: string[],
   root: boolean,
 ): Array<{ program: string; args: string[] }> {
   const command = (args: string[]) =>
-    root ? { program: "apt-get", args } : { program: "sudo", args: ["-n", "apt-get", ...args] };
+    root
+      ? { program: "apt-get", args: [...APT_LOCK_WAIT, ...args] }
+      : { program: "sudo", args: ["-n", "apt-get", ...APT_LOCK_WAIT, ...args] };
   return [
     command(["update", "-qq"]),
     command(["install", "-y", "-qq", "--no-install-recommends", ...packages]),
@@ -283,13 +292,18 @@ export async function installPackages(
   return how;
 }
 
+/** How a repair names the CPU driver it unpacked for this user again. */
+const USER_DRIVER = "the CPU Vulkan driver unpacked for this user";
+
 /**
  * Check what an engine start needs on this computer and put back what is
  * gone: the packages the CLI installed for the engine before, the libraries
  * the engine cannot start without, and the CPU driver it unpacked for this
  * user. Says in one line what it put back; says nothing when nothing was
  * missing. What it cannot put back (no root, no sudo, not a Debian family) is
- * named in one line, and the start goes on to name what fails.
+ * named in one line, and the rest is still put back; the start goes on to
+ * name what fails. Answers what it put back, or nothing when it put nothing
+ * back.
  */
 export async function repairRuntime(
   log: (line: string) => void,
@@ -299,16 +313,17 @@ export async function repairRuntime(
   const lack = await runtimeLack(record, services);
   const put: string[] = [];
   let how: string | undefined;
+  let installed = false;
   if (lack.packages.length) {
     try {
       how =
         (await installPackages(lack.packages, services)) === "root" ? "apt-get" : "sudo apt-get";
       put.push(...lack.packages);
+      installed = true;
     } catch (error) {
       log(
         `This computer lacks ${lack.packages.join(", ")}, which the engine needs, and could not put it back: ${(error as Error).message}`,
       );
-      return undefined;
     }
   } else if (lack.libraries.length) {
     log(
@@ -318,7 +333,7 @@ export async function repairRuntime(
   if (lack.userDriver) {
     try {
       await services.installUserDriver();
-      put.push("the CPU Vulkan driver unpacked for this user");
+      put.push(USER_DRIVER);
     } catch (error) {
       log(
         `The CPU Vulkan driver unpacked for this user is gone and could not be put back: ${(error as Error).message}`,
@@ -336,6 +351,9 @@ export async function repairRuntime(
       ? `Put back what the engine needs and this computer lost since it last ran (a platform image update removes installed packages): ${lost.join(", ")}${fresh.length ? `; installed ${fresh.join(", ")}` : ""}${output}.`
       : `Installed what the engine needs to start: ${fresh.join(", ")}${output}.`,
   );
-  if (lack.packages.length) rememberRuntime({ packages: lack.packages });
-  return { packages: lack.packages, userDriver: lack.userDriver };
+  if (installed) rememberRuntime({ packages: lack.packages });
+  return {
+    packages: installed ? lack.packages : [],
+    userDriver: put.includes(USER_DRIVER),
+  };
 }

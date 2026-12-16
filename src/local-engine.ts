@@ -13,7 +13,7 @@
 // with two running and none named, it names them and does nothing.
 
 import { spawn } from "node:child_process";
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { closeSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -26,19 +26,23 @@ import { noAnswer, unreachableReason } from "./network.js";
 export const localEnginesRoot = () => join(dataDir(), "local-engines");
 
 /**
- * The id a game's engine goes by on this computer: its name in lower case,
- * every run of other characters a `-`. Names that differ only in case and
- * punctuation are one engine.
+ * The id a game's engine goes by on this computer: its name in lower case
+ * with its accents dropped, every run of other characters a `-`. Names that
+ * differ only in case, accents and punctuation are one engine. A name with
+ * letters outside `a`-`z` (Japanese, Greek, Cyrillic) adds a digest of its
+ * letters, so two such names are two engines.
  */
 export function engineId(name: string): string {
-  const id = name
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48)
-    .replace(/-+$/, "");
-  return id || "game";
+  const plain = name.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase();
+  const id =
+    plain
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48)
+      .replace(/-+$/, "") || "game";
+  const letters = plain.replace(/[^\p{L}\p{N}]+/gu, "");
+  if (!/[^a-z0-9]/.test(letters)) return id;
+  return `${id}-${createHash("sha256").update(letters).digest("hex").slice(0, 8)}`;
 }
 
 /** The folder of the engine `id`. */

@@ -4,13 +4,14 @@
 // engine (`ZERO_ENGINE_BIN`), answering the renderer check, its help and its
 // tools as the engine does.
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -143,6 +144,32 @@ it("two zero new from two shells start two engines, and no command acts on one o
   expect(engineArgs(zero(["run", "return 1"]))).toContain(join(dir, "work", "cave-diver"));
 }, 120_000);
 
+/** Start `zero <args>` in the work folder without waiting, as a second shell would. */
+function zeroAsync(args: string[]): Promise<{ code: number | null; out: string; err: string }> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env, cwd: join(dir, "work") });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    child.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
+    child.on("close", (code) => done({ code, out, err }));
+  });
+}
+
+it("two zero new started at once from two shells both start, and both games are kept", async () => {
+  const [racer, diver] = await Promise.all([
+    zeroAsync(["new", "Space Racer", "--offline"]),
+    zeroAsync(["new", "Cave Diver", "--offline"]),
+  ]);
+  expect(racer.code, racer.err).toBe(0);
+  expect(diver.code, diver.err).toBe(0);
+  expect(JSON.parse(zero(["engines"]).out).local.map((e: { name: string }) => e.name)).toEqual([
+    "Cave Diver",
+    "Space Racer",
+  ]);
+  expect(readdirSync(join(dir, "data", "games")).sort()).toEqual(["cave-diver.json", "space-racer.json"]);
+}, 120_000);
+
 it("zero open <folder> brings a game back after its engine stopped, on the same folder", () => {
   const made = zero(["new", "My Game", "--offline", "--idle-minutes", "45"]);
   expect(made.code, made.err).toBe(0);
@@ -180,9 +207,10 @@ it("zero open <folder> brings a game back after its engine stopped, on the same 
   expect(engineArgs(zero(["run", "return 1"]))).toEqual(
     expect.arrayContaining(["--world-dir", folder]),
   );
-  // The games this computer keeps.
-  const games = JSON.parse(readFileSync(join(dir, "data", "games.json"), "utf8"));
-  expect(games).toEqual([expect.objectContaining({ id: "my-game", name: "My Game", dir: folder })]);
+  // The games this computer keeps, one file each.
+  expect(readdirSync(join(dir, "data", "games"))).toEqual(["my-game.json"]);
+  const game = JSON.parse(readFileSync(join(dir, "data", "games", "my-game.json"), "utf8"));
+  expect(game).toEqual(expect.objectContaining({ id: "my-game", name: "My Game", dir: folder }));
 }, 120_000);
 
 it("zero open refuses a folder that is not there and flags that belong to a world in ZeroMind", () => {
