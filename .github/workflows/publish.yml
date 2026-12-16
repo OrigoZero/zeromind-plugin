@@ -28,6 +28,14 @@ jobs:
           npm pack --ignore-scripts
           mv "origozero-zeromind-$version.tgz" "zero-cli-$version.tgz"
           cp "zero-cli-$version.tgz" zero-cli.tgz
+      # The Zero skill's listings: the ChatGPT plugin as the ZIP OpenAI's portal
+      # takes, and the xAI catalog entry pinned to this tag's commit.
+      - name: Pack the agent plugins
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          node tools/render-agent-plugins.mjs --check
+          (cd dist-publishing/chatgpt-plugin && zip -r -X "$GITHUB_WORKSPACE/zero-engine-chatgpt-plugin-$version.zip" plugin.json skills assets)
+          node tools/render-agent-plugins.mjs --grok-entry "$(git rev-parse HEAD)" > zero-engine-grok-entry.json
       - name: Attach it to the tag's release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,10 +45,12 @@ jobs:
           # Only a plain X.Y.Z tag becomes the release releases/latest serves.
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then latest=--latest; else latest=--latest=false; fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz --clobber
+            gh release upload "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz \
+              "zero-engine-chatgpt-plugin-$version.zip" zero-engine-grok-entry.json --clobber
             gh release edit "$GITHUB_REF_NAME" "$latest"
           else
-            gh release create "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz "$latest" \
+            gh release create "$GITHUB_REF_NAME" "zero-cli-$version.tgz" zero-cli.tgz \
+              "zero-engine-chatgpt-plugin-$version.zip" zero-engine-grok-entry.json "$latest" \
               --title "zero CLI $version" \
               --notes "Install with Node 20 or newer: \`npm install -g $url\` (or the newest release: \`npm install -g https://github.com/$GITHUB_REPOSITORY/releases/latest/download/zero-cli.tgz\`)."
           fi
