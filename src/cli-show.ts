@@ -22,6 +22,14 @@ import {
 export const SHOW_COMMANDS = ["play", "edit", "input", "record", "logs", "status"] as const;
 export type ShowCommand = (typeof SHOW_COMMANDS)[number];
 
+/**
+ * The size, in megabytes (10^6 bytes), a clip from `zero record` is held
+ * under unless `--max-mb` states another: under Discord's 10 MB upload, and
+ * so under WhatsApp's 16 MB video, a ChatGPT attachment's 20 MB, Telegram,
+ * X and iMessage.
+ */
+export const CHAT_CLIP_MB = 8;
+
 export const SHOW_HELP = `zero play                                 run the game: the simulation, its scripts and physics tick, and input reaches it
 zero edit                                 stop the game and go back to authoring
 zero input key <key> [--seconds <s>]      press a key, or hold it (KeyW, Space, ArrowUp, Enter, a letter or digit)
@@ -32,8 +40,13 @@ zero input scroll <notches>               turn the mouse wheel; positive scrolls
 zero input action <control> [<value>] [--seconds <s>]
                                           drive a control the game reads by name: jump, or move 0,1 (x,y) to walk forward
 zero input controls                       list the controls the game reads and their kinds
-zero record [-o <clip.mp4>] [--seconds <n>] [--fps <n>] [--width <px> --height <px>] [--no-audio]
-                                          film the game to an MP4 (5 s when not given, at most 60) and print its path
+zero input touch <x> <y> [--seconds <s>]  tap the screen with a finger, at a point as fractions of the picture
+zero input button <name> [--seconds <s>]  tap an on-screen touch button by its id, its control's name or its label
+zero input touch-controls                 list the on-screen touch controls the game shows: buttons, stick, look area
+zero record [-o <clip.mp4>] [--seconds <n>] [--fps <n>] [--width <px> --height <px>] [--no-audio] [--max-mb <n>]
+                                          film the game to an MP4 (5 s when not given, at most 60) and print its path;
+                                          the file is held under ${CHAT_CLIP_MB} MB, a size chats take (WhatsApp, Discord, X,
+                                          Telegram, a ChatGPT attachment); --max-mb states another bound
 zero logs [-n <lines>] [--level error|warn|info|debug] [--grep <text>]
                                           the engine's newest log lines; with no engine answering, its process log
 zero status [--json]                      the engine, its world, play or edit, its frame rate, and this machine's link
@@ -77,10 +90,13 @@ export type InputRequest =
   | { kind: "move"; at: { x: number; y: number } }
   | { kind: "scroll"; notches: number }
   | { kind: "action"; control: string; value?: unknown; seconds?: number }
-  | { kind: "controls" };
+  | { kind: "controls" }
+  | { kind: "touch"; at: { x: number; y: number }; seconds?: number }
+  | { kind: "button"; name: string; seconds?: number }
+  | { kind: "touch-controls" };
 
 const INPUT_USAGE =
-  "Usage: zero input key <key> | click [<x> <y>] | move <x> <y> | scroll <notches> | action <control> [<value>] | controls";
+  "Usage: zero input key <key> | click [<x> <y>] | move <x> <y> | scroll <notches> | action <control> [<value>] | controls | touch <x> <y> | button <name> | touch-controls";
 
 /** A control's value as typed: true/false, a number, or x,y for a 2-D control. */
 export function controlValue(text: string): unknown {
@@ -163,6 +179,28 @@ export function parseInput(args: string[]): InputRequest {
     case "controls":
       takes(0);
       return { kind: "controls" };
+    case "touch":
+      if (positional.length !== 2)
+        throw new Error("zero input touch takes x y, as fractions of the picture (0.5 0.5 is the centre)");
+      return {
+        kind: "touch",
+        at: point(0),
+        ...(flags.seconds ? { seconds: flags.seconds } : {}),
+      };
+    case "button":
+      if (!positional[0])
+        throw new Error(
+          "zero input button names an on-screen touch button; zero input touch-controls lists them",
+        );
+      takes(1);
+      return {
+        kind: "button",
+        name: positional[0],
+        ...(flags.seconds ? { seconds: flags.seconds } : {}),
+      };
+    case "touch-controls":
+      takes(0);
+      return { kind: "touch-controls" };
     default:
       throw new Error(verb ? `zero input has no ${verb}\n${INPUT_USAGE}` : INPUT_USAGE);
   }
@@ -201,6 +239,15 @@ export async function sendInput(client: Client, request: InputRequest): Promise<
       ]);
     case "controls":
       return useTool(client, "inputSim", "bindings");
+    case "touch":
+      return useTool(client, "inputSim", "touch", [
+        ...(await pixels(request.at)),
+        request.seconds ?? null,
+      ]);
+    case "button":
+      return useTool(client, "inputSim", "tapButton", [request.name, request.seconds ?? null]);
+    case "touch-controls":
+      return useTool(client, "inputSim", "layout");
   }
 }
 
@@ -213,15 +260,23 @@ export type RecordOptions = {
   width?: number;
   height?: number;
   audio: boolean;
+  /** The bound the file is held under, in bytes. */
+  maxBytes: number;
 };
 
 export function parseRecord(args: string[]): RecordOptions {
-  const options: RecordOptions = { seconds: 5, audio: true };
+  const options: RecordOptions = { seconds: 5, audio: true, maxBytes: CHAT_CLIP_MB * 1_000_000 };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-o" || a === "--output") options.output = required(args, ++i, a);
     else if (a === "--seconds") options.seconds = seconds(required(args, ++i, a), a, 60);
     else if (a === "--no-audio") options.audio = false;
+    else if (a === "--max-mb") {
+      const mb = Number(required(args, ++i, a));
+      if (!Number.isFinite(mb) || mb < 0.1 || mb > 500)
+        throw new Error("--max-mb takes a number of megabytes from 0.1 to 500");
+      options.maxBytes = Math.round(mb * 1_000_000);
+    }
     else if (a === "--fps" || a === "--width" || a === "--height") {
       const n = Number(required(args, ++i, a));
       if (!Number.isInteger(n) || n < 1) throw new Error(`${a} takes a whole number from 1`);
@@ -230,7 +285,7 @@ export function parseRecord(args: string[]): RecordOptions {
       else options.height = n;
     } else
       throw new Error(
-        `Unexpected argument: ${a}\nUsage: zero record [-o <clip.mp4>] [--seconds <n>] [--fps <n>] [--width <px> --height <px>] [--no-audio]`,
+        `Unexpected argument: ${a}\nUsage: zero record [-o <clip.mp4>] [--seconds <n>] [--fps <n>] [--width <px> --height <px>] [--no-audio] [--max-mb <n>]`,
       );
   }
   if (options.output && extname(options.output).toLowerCase() !== ".mp4")
@@ -246,6 +301,7 @@ export function recordInput(options: RecordOptions): Record<string, unknown> {
     mode: "video",
     seconds: options.seconds,
     audio: options.audio,
+    maxBytes: options.maxBytes,
     ...(options.fps !== undefined ? { fps: options.fps } : {}),
     ...(options.width !== undefined ? { width: options.width, height: options.height } : {}),
   };
@@ -260,6 +316,8 @@ type Clip = {
   height?: number;
   audio?: unknown;
   silentBecause?: unknown;
+  maxBytes?: number;
+  bitrate?: number;
 };
 
 /** The clip a video `capture` answered: its bytes, from the embedded file or read from the engine's files. */
@@ -336,10 +394,25 @@ export async function recordClip(
 ): Promise<{ path: string; bytes: number; clip: Clip }> {
   const outcome = await client.callTool("capture", recordInput(options));
   const { bytes, clip } = await clipBytes(client, outcome);
+  // An engine that holds a clip to a size states the bound it held; one
+  // that answers a clip without it filmed at its own rate.
+  if (bytes.length > options.maxBytes)
+    throw new Error(
+      `The engine filmed ${megabytes(bytes.length)} MB, over the ${megabytes(options.maxBytes)} MB a chat takes, ${
+        clip.maxBytes === undefined
+          ? "because it holds no clip to a size: zero engine install updates it"
+          : "and kept nothing smaller"
+      }. Record fewer seconds (--seconds) or a smaller picture (--width --height).`,
+    );
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
   const path = resolve(options.output ?? `clip-${stamp}.mp4`);
   writeFileSync(path, bytes);
   return { path, bytes: bytes.length, clip };
+}
+
+/** Bytes as megabytes (10^6): to one decimal place, two under a megabyte. */
+export function megabytes(bytes: number): string {
+  return (bytes / 1_000_000).toFixed(bytes < 1_000_000 ? 2 : 1);
 }
 
 // ── zero logs ──────────────────────────────────────────────────────────────
@@ -638,7 +711,7 @@ export async function runShowCommand(
       const c = saved.clip;
       const fps = typeof c.fps === "number" ? Math.round(c.fps * 10) / 10 : undefined;
       log(
-        `Saved video/mp4, ${saved.bytes} bytes${c.frames ? `, ${c.frames} frames` : ""}${c.width ? ` at ${c.width}x${c.height}` : ""}${fps ? `, ${fps} fps` : ""}. Attach the clip to your reply so the person you work for can watch it.`,
+        `Saved video/mp4, ${megabytes(saved.bytes)} MB (under ${megabytes(record.maxBytes)} MB, a size chats take)${c.frames ? `, ${c.frames} frames` : ""}${c.width ? ` at ${c.width}x${c.height}` : ""}${fps ? `, ${fps} fps` : ""}. Attach the clip to your reply so the person you work for can watch it; zero publish --clip ${saved.path} shows it on the play page to a browser that cannot run the game.`,
       );
     } else if (logs) {
       out((await readLogs(client, local, logs)) + "\n");

@@ -53,17 +53,32 @@ zero capture --describe         # what is on screen, as text
 zero edit                       # stop the game and go back to building
 ```
 
-Look at the image after each change. People often play on phones: give the game on-screen touch controls as well as keys, test both, and say so in your reply.
+Look at the image after each change.
+
+## Touch as well as keys
+
+The person often opens the link on a phone. Make every control the game reads work by touch as well as by keys: each control the game declares names a touch binding beside its keys (a stick to move, a button for each action), and the engine draws those as on-screen controls on a touch screen. They are part of the game's own content, like the rest of its controls (`zero guide input` shows how). Test both ways while the game runs:
+
+```sh
+zero input key Space                # the keys
+zero input touch-controls           # the on-screen buttons and stick the game shows
+zero input button jump              # tap one by its name; zero input touch 0.2 0.8 taps a point
+zero input action move 0,1 --seconds 1   # hold a control (the stick) the way a thumb does
+```
+
+Say in your reply that it plays by touch and by keys.
 
 ## Show the person
 
-Capture the game in play and attach `shot.png` to your reply, so it shows in the chat. `zero record -o clip.mp4 --seconds 10` films a clip. Say what the game does and how it is played.
+Capture the game in play and attach `shot.png` to your reply, so it shows in the chat. `zero record -o clip.mp4 --seconds 10` films a clip under 8 MB, a size chats take; where a chat shows pictures and not video, `zero capture --sheet 6 -o sheet.png` makes one picture of six moments of play. Say what the game does and how it is played.
 
 ## Share
 
 ```sh
-zero publish -m "first version"   # save the world and print its links
+zero publish -m "first version" --cover shot.png --clip clip.mp4   # save the world and print its links
 ```
+
+`--cover` is the picture a shared link shows in a chat (with none, a world without a cover takes what the engine shows); `--clip` plays on the page for a phone whose browser cannot run the game.
 
 Not signed in, `zero publish` prints a play link (plays in a browser, on a phone too, with no account, for 7 days) and a claim link (keeps the world in the person's own ZeroMind account). Give the person both. `zero export --web ./site` then writes the published game as a static web folder for any static site host. To publish into an account, a person approves this computer once: `zero login --no-browser`.
 

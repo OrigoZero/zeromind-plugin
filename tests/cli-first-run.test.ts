@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolOutcome } from "../src/mcp-client.js";
 import {
+  parseCapture,
   parseNew,
+  parsePublish,
   publishGuestWorld,
+  sheetGrid,
+  showOnPage,
   publishWorld,
   readGuide,
   runLuau,
@@ -288,17 +292,19 @@ it("publishes a guest's world: pushes, shares it by link and names the play and 
       return { stdout: "ok\n", stderr: "", exitCode: 0 };
     };
     const lines: string[] = [];
-    const shared = await publishGuestWorld("w-g", { message: "v1", keepDraft: false }, run, (l) => lines.push(l));
+    const engine = { callTool: async () => ok({ result: { thumbnail_sha256: "c0ffee" } }) };
+    const shared = await publishGuestWorld(engine, "w-g", { message: "v1", keepDraft: false }, run, (l) => lines.push(l));
     expect(shell).toEqual(["zm add . && zm status", "zm commit -m 'v1'", "zm push"]);
     expect(shared).toMatchObject({
       world: "w-g",
       play_url: "https://zm/play/w-g",
       claim_url: "https://zm/claim/gcl_1",
       visibility: "unlisted",
+      cover: "kept",
     });
     expect(lines.join("\n")).toMatch(/Give the person both links/);
     // Refused: the world is pushed, and the answer says why it is not shared.
-    const refused = await publishGuestWorld("w-g", { message: "v2", keepDraft: false }, run, () => {});
+    const refused = await publishGuestWorld(engine, "w-g", { message: "v2", keepDraft: false }, run, () => {});
     expect(refused).toMatchObject({ world: "w-g", pushed: true, shared: false });
     expect(String(refused.note)).toMatch(/stay private/);
   } finally {
@@ -317,4 +323,107 @@ it("waits through every way the engine says its live connection is coming back",
     ),
   ).toBe(true);
   expect(reconnecting("rejected: behind")).toBe(false);
+});
+
+it("a contact sheet is one PNG of exactly the frames asked for, over the seconds asked", () => {
+  for (let n = 2; n <= 16; n++) {
+    const { columns, rows } = sheetGrid(n);
+    expect(columns * rows).toBe(n);
+    expect(columns).toBeGreaterThanOrEqual(rows);
+  }
+  expect(sheetGrid(6)).toEqual({ columns: 3, rows: 2 });
+  expect(sheetGrid(9)).toEqual({ columns: 3, rows: 3 });
+  expect(parseCapture(["--sheet", "6", "--seconds", "3", "-o", "sheet.png"])).toEqual({
+    output: "sheet.png",
+    sheet: 6,
+    input: { mode: "collage", duration: 3, grid: "3x2", width: 1440, height: 540, format: "png" },
+  });
+  expect(parseCapture(["--sheet", "4"]).input).toMatchObject({ duration: 4, grid: "2x2" });
+  expect(() => parseCapture(["--sheet", "1"])).toThrow("from 2 to 16");
+  expect(() => parseCapture(["--sheet", "17"])).toThrow("from 2 to 16");
+  expect(() => parseCapture(["--sheet", "4", "-o", "a.jpg"])).toThrow(".png");
+  expect(() => parseCapture(["--seconds", "3"])).toThrow("goes with --sheet");
+  expect(() => parseCapture(["--sheet", "4", "--describe"])).toThrow("--describe");
+});
+
+it("publish takes the picture a shared link shows and the clip a browser without the engine plays", () => {
+  const dir = mkdtempSync(join(tmpdir(), "zm-publish-"));
+  try {
+    writeFileSync(join(dir, "shot.png"), "png");
+    writeFileSync(join(dir, "clip.mp4"), "mp4");
+    expect(
+      parsePublish(["-m", "v1", "--cover", join(dir, "shot.png"), "--clip", join(dir, "clip.mp4")]),
+    ).toEqual({ message: "v1", keepDraft: false, cover: join(dir, "shot.png"), clip: join(dir, "clip.mp4") });
+    expect(() => parsePublish(["--cover", join(dir, "clip.mp4")])).toThrow(".png, .jpg or .webp");
+    expect(() => parsePublish(["--clip", join(dir, "shot.png")])).toThrow("MP4");
+    expect(() => parsePublish(["--cover", join(dir, "none.png")])).toThrow("there is no file");
+    expect(() => parsePublish(["--keep-draft", "--clip", join(dir, "clip.mp4")])).toThrow("--keep-draft");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("gives the world the cover named and the clip, with its poster, before the link is handed out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "zm-show-"));
+  try {
+    writeFileSync(join(dir, "shot.jpeg"), "jpeg bytes");
+    writeFileSync(join(dir, "clip.mp4"), "mp4 bytes");
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const client = {
+      callTool: async (name: string, args: Record<string, unknown>) => {
+        calls.push([name, args]);
+        if (name === "set_world_cover") return ok({ ok: true, result: { thumbnail_sha256: "c0ver" } });
+        if (name === "set_world_media")
+          return args.ticket
+            ? ok({ result: { added: { sha256: "c1ip" } } })
+            : ok({ result: { in_flight: true, ticket: "t1" } });
+        return ok({ ok: true });
+      },
+    };
+    const shown = await showOnPage(client, "w1", { cover: join(dir, "shot.jpeg"), clip: join(dir, "clip.mp4") });
+    expect(shown).toEqual({ cover: "c0ver", clip: "c1ip" });
+    expect(calls.map(([name]) => name)).toEqual([
+      "write_file",
+      "set_world_cover",
+      "write_file",
+      "set_world_media",
+      "set_world_media",
+    ]);
+    expect(calls[0][1]).toEqual({
+      path: "/source/tmp/publish/cover.jpg",
+      content_b64: Buffer.from("jpeg bytes").toString("base64"),
+    });
+    expect(calls[1][1]).toEqual({ world_guid: "w1", source: "vfs_path", vfs_path: "/source/tmp/publish/cover.jpg" });
+    expect(calls[3][1]).toEqual({
+      world_guid: "w1",
+      vfs_path: "/source/tmp/publish/clip.mp4",
+      kind: "video",
+      poster_vfs_path: "/source/tmp/publish/cover.jpg",
+      replace: true,
+    });
+    expect(calls[4][1]).toEqual({ ticket: "t1" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("a world with no cover takes the game as the engine shows it; one with a cover keeps it", async () => {
+  const calls: string[] = [];
+  const client = (thumbnail?: string) => ({
+    callTool: async (name: string, args: Record<string, unknown>) => {
+      calls.push(`${name} ${JSON.stringify(args)}`);
+      if (name === "read_world_metadata") return ok({ ok: true, result: thumbnail ? { thumbnail_sha256: thumbnail } : {} });
+      return ok({ ok: true, result: { thumbnail_sha256: "v1ew" } });
+    },
+  });
+  expect(await showOnPage(client(), "w1", {})).toEqual({ cover: "v1ew" });
+  expect(calls).toEqual([
+    'read_world_metadata {"world_guid":"w1"}',
+    'set_world_cover {"world_guid":"w1","source":"viewport"}',
+  ]);
+  calls.length = 0;
+  expect(await showOnPage(client("abc"), "w1", {})).toEqual({ cover: "kept" });
+  expect(calls).toEqual(['read_world_metadata {"world_guid":"w1"}']);
+  const refused = { callTool: async () => ({ text: "set_world_cover: not a maintainer", isError: true }) };
+  expect(await showOnPage(refused, "w1", {})).toEqual({ coverError: "set_world_cover: not a maintainer" });
 });

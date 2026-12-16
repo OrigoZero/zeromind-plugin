@@ -8,6 +8,7 @@ import {
   parseInput,
   parseLogs,
   parseRecord,
+  recordClip,
   recordInput,
   runState,
   sendInput,
@@ -45,6 +46,15 @@ describe("zero input", () => {
       seconds: 1.5,
     });
     expect(parseInput(["controls"])).toEqual({ kind: "controls" });
+    expect(parseInput(["touch", "0.25", "0.75", "--seconds", "0.5"])).toEqual({
+      kind: "touch",
+      at: { x: 0.25, y: 0.75 },
+      seconds: 0.5,
+    });
+    expect(parseInput(["button", "jump"])).toEqual({ kind: "button", name: "jump" });
+    expect(parseInput(["touch-controls"])).toEqual({ kind: "touch-controls" });
+    expect(() => parseInput(["touch", "0.5"])).toThrow("x y");
+    expect(() => parseInput(["button"])).toThrow("touch-controls lists them");
     expect(() => parseInput([])).toThrow("Usage: zero input");
     expect(() => parseInput(["dance"])).toThrow("zero input has no dance");
     expect(() => parseInput(["key"])).toThrow("names a key");
@@ -82,6 +92,15 @@ describe("zero input", () => {
       "use_tool",
       { toolbox: "inputSim", tool: "key", args: ["Space", 1] },
     ]);
+    await sendInput(client, { kind: "touch", at: { x: 0.25, y: 0.5 } });
+    expect(calls.at(-1)).toEqual([
+      "use_tool",
+      { toolbox: "inputSim", tool: "touch", args: [320, 360, null] },
+    ]);
+    await sendInput(client, { kind: "button", name: "jump", seconds: 0.2 });
+    expect(calls.at(-1)?.[1]).toEqual({ toolbox: "inputSim", tool: "tapButton", args: ["jump", 0.2] });
+    await sendInput(client, { kind: "touch-controls" });
+    expect(calls.at(-1)?.[1]).toEqual({ toolbox: "inputSim", tool: "layout", args: [] });
     await sendInput(client, { kind: "action", control: "move", value: [0, 1] });
     expect(calls.at(-1)?.[1]).toEqual({
       toolbox: "inputSim",
@@ -103,9 +122,11 @@ describe("zero input", () => {
 
 describe("zero record", () => {
   it("reads its options and asks capture for a video", () => {
-    expect(parseRecord([])).toEqual({ seconds: 5, audio: true });
+    expect(parseRecord([])).toEqual({ seconds: 5, audio: true, maxBytes: 8_000_000 });
     const options = parseRecord(["-o", "clip.mp4", "--seconds", "3", "--fps", "24", "--no-audio"]);
-    expect(recordInput(options)).toEqual({ mode: "video", seconds: 3, audio: false, fps: 24 });
+    expect(recordInput(options)).toEqual({ mode: "video", seconds: 3, audio: false, fps: 24, maxBytes: 8_000_000 });
+    expect(parseRecord(["--max-mb", "15.5"]).maxBytes).toBe(15_500_000);
+    expect(() => parseRecord(["--max-mb", "0"])).toThrow("0.1 to 500");
     expect(() => parseRecord(["-o", "clip.gif"])).toThrow(".mp4");
     expect(() => parseRecord(["--seconds", "61"])).toThrow("at most 60");
     expect(() => parseRecord(["--width", "640"])).toThrow("go together");
@@ -260,5 +281,30 @@ describe("zero capture --describe", () => {
     expect(toolValue(ok({ ok: true, tool: "t", value: { a: 1 } }))).toEqual({ a: 1 });
     expect(toolValue(ok({ result: { a: 2 } }))).toEqual({ a: 2 });
     expect(() => toolValue(ok({ error: "nope" }))).toThrow("nope");
+  });
+});
+
+describe("zero record's size", () => {
+  const answer = (bytes: number, record: Record<string, unknown>): ToolOutcome => ({
+    text: "",
+    isError: false,
+    content: [
+      { type: "resource", resource: { blob: Buffer.alloc(bytes).toString("base64"), mimeType: "video/mp4" } },
+      { type: "text", text: JSON.stringify({ frames: 30, path: "/zero/source/tmp/x.mp4", ...record }) },
+    ],
+  });
+  it("asks the engine for a clip under the bound and refuses one that comes back over it", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const over = {
+      callTool: async (_name: string, args: Record<string, unknown>) => {
+        asked.push(args);
+        return answer(120_000, {});
+      },
+    };
+    const options = parseRecord(["--max-mb", "0.1"]);
+    await expect(recordClip(over, options)).rejects.toThrow(
+      "The engine filmed 0.12 MB, over the 0.10 MB a chat takes, because it holds no clip to a size: zero engine install updates it",
+    );
+    expect(asked[0]).toMatchObject({ mode: "video", maxBytes: 100_000 });
   });
 });

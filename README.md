@@ -55,12 +55,22 @@ zero play                            # run the game (zero edit goes back to auth
 zero input key Space                 # press a key; --seconds 2 holds it
 zero input click 0.5 0.5             # click at a point, as fractions of the picture
 zero input action move 0,1 --seconds 1   # drive a control the game reads by name
-zero record -o clip.mp4 --seconds 5  # film it to an MP4 (at most 60 s)
+zero input touch-controls            # the on-screen touch buttons and stick the game shows
+zero input button jump               # tap one by name; zero input touch 0.2 0.8 taps a point
+zero record -o clip.mp4 --seconds 5  # film it to an MP4 (at most 60 s), under 8 MB (--max-mb)
+zero capture --sheet 6 -o sheet.png  # one PNG of 6 moments of play, for a chat that shows no video
 zero capture --describe              # what is on screen, as text: the camera, what it shows and where, the UI's text
 zero status                          # the engine, its world, play or edit, its frame rate
 zero logs -n 50 --level warn         # the engine's newest log lines
 zero preview --port 8080             # a page of the newest captures and clips, for a platform that previews a port
 ```
+
+`zero record` holds the clip under 8 MB, under every chat's limit (Discord's 10 MB,
+WhatsApp's 16 MB, a ChatGPT attachment's 20 MB), and the engine codes the
+picture at the bitrate that fits; `zero publish --cover shot.png --clip clip.mp4`
+gives the shared link its picture and the play page a clip for a phone whose
+browser cannot run the game (without `--cover`, a world with no cover takes the
+picture the engine shows).
 
 `zero input controls` lists the controls the game reads. `zero preview` serves
 the images and MP4s in the folder it runs in (`--dir` names another), newest

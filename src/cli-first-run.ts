@@ -46,8 +46,14 @@ zero run <file.luau> | -f <file> | -      run a file, or the Luau on stdin
   --json                                 print the whole answer, logs included, as JSON
 zero capture [-o <file.png>]              save the engine's viewport as an image and print its path
 zero capture --describe [--json]          say what is on screen as text: the camera, what it shows and where, the UI's text
+zero capture --sheet <n> [--seconds <s>] [-o <file.png>]
+                                         one PNG of n frames (2 to 16) of the game as it runs over s seconds (default 4),
+                                         for a chat that shows pictures and not video
 zero publish [-m "<message>"]             commit and push the world, take it out of draft, print its address
                                          (as a guest: print the play link and the claim link to give the person)
+  --cover <image>                        the picture a shared link shows (png, jpg or webp); with none, a world
+                                         that has no cover takes a picture of the game as the engine shows it
+  --clip <clip.mp4>                      a clip (zero record) for the play page to show a browser that cannot run the game
   --keep-draft                           push but leave the world a draft only you can open
 zero guide [<topic>]                      list the engine's guides, or print the one a path or a search names
 `;
@@ -652,27 +658,125 @@ async function commitAndPush(
   log(push.stdout.trim().split("\n").slice(-1)[0] || "Pushed.");
 }
 
+/** What `zero publish` is asked for. */
+export type PublishOptions = {
+  message: string;
+  keepDraft: boolean;
+  /** An image on this computer the shared link shows as the world's cover. */
+  cover?: string;
+  /** A clip on this computer the play page shows a browser that cannot run the game. */
+  clip?: string;
+};
+
+/** Where `zero publish` puts the files it hands the engine: capture scratch, which is never pushed. */
+const PUBLISH_SCRATCH = "/source/tmp/publish";
+
+/** A file on this computer written into the engine's files at `dest`. */
+async function sendFile(client: Client, path: string, dest: string): Promise<void> {
+  const wrote = await client.callTool("write_file", {
+    path: dest,
+    content_b64: readFileSync(path).toString("base64"),
+  });
+  if (wrote.isError) throw new Error(`could not hand ${path} to the engine: ${wrote.text}`);
+}
+
+/** The world record an engine's world tool answered, under its `result` when it wraps one. */
+function worldRecord(outcome: ToolOutcome): Record<string, unknown> {
+  const data = outcomeData(outcome) as Record<string, unknown> | undefined;
+  const row = (data?.result ?? data) as Record<string, unknown> | undefined;
+  return row && typeof row === "object" ? row : {};
+}
+
+/**
+ * Give the world what a shared link shows: the cover its card carries (the
+ * picture named, else, on a world with none, the game as the engine shows
+ * it) and the clip its play page shows a browser that cannot run the game.
+ * Answers what it set, and why for what it could not.
+ */
+export async function showOnPage(
+  client: Client,
+  world: string,
+  options: Pick<PublishOptions, "cover" | "clip">,
+): Promise<Record<string, unknown>> {
+  const shown: Record<string, unknown> = {};
+  let coverPath: string | undefined;
+  try {
+    if (options.cover) {
+      const extension = extname(options.cover).toLowerCase().replace(".jpeg", ".jpg");
+      coverPath = `${PUBLISH_SCRATCH}/cover${extension}`;
+      await sendFile(client, options.cover, coverPath);
+      shown.cover = String(
+        worldRecord(
+          await client.callTool("set_world_cover", { world_guid: world, source: "vfs_path", vfs_path: coverPath }),
+        ).thumbnail_sha256 ?? "set",
+      );
+    } else {
+      const record = worldRecord(await client.callTool("read_world_metadata", { world_guid: world }));
+      if (typeof record.thumbnail_sha256 === "string" && record.thumbnail_sha256) shown.cover = "kept";
+      else
+        shown.cover = String(
+          worldRecord(await client.callTool("set_world_cover", { world_guid: world, source: "viewport" }))
+            .thumbnail_sha256 ?? "set",
+        );
+    }
+  } catch (error) {
+    shown.coverError = (error as Error).message;
+  }
+  if (options.clip) {
+    try {
+      const clipPath = `${PUBLISH_SCRATCH}/clip.mp4`;
+      await sendFile(client, options.clip, clipPath);
+      if (!coverPath) {
+        coverPath = `${PUBLISH_SCRATCH}/poster.jpg`;
+        const poster = await client.callTool("capture", { format: "jpeg", save_path: coverPath });
+        if (poster.isError) throw new Error(`could not take the clip's poster: ${poster.text}`);
+      }
+      let answer = worldRecord(
+        await client.callTool("set_world_media", {
+          world_guid: world,
+          vfs_path: clipPath,
+          kind: "video",
+          poster_vfs_path: coverPath,
+          replace: true,
+        }),
+      );
+      // A long upload answers a ticket to follow.
+      for (let i = 0; i < 40 && answer.in_flight && typeof answer.ticket === "string"; i++)
+        answer = worldRecord(await client.callTool("set_world_media", { ticket: answer.ticket }));
+      if (answer.in_flight) throw new Error("the clip was still uploading after the wait");
+      const added = answer.added as { sha256?: unknown } | undefined;
+      shown.clip = typeof added?.sha256 === "string" ? added.sha256 : "set";
+    } catch (error) {
+      shown.clipError = (error as Error).message;
+    }
+  }
+  return shown;
+}
+
 /** Commit everything, push, take the world out of draft (unless kept) and answer its address. */
 export async function publishWorld(
   client: Client,
-  options: { message: string; keepDraft: boolean },
+  options: PublishOptions,
   runShell: RunShell,
   log: (line: string) => void,
 ): Promise<Record<string, unknown>> {
   const world = await connectedWorld(client);
   await commitAndPush(options.message, runShell, log);
   let visibility: Record<string, unknown> = {};
+  let shown: Record<string, unknown> = {};
   if (!options.keepDraft) {
     visibility = outcomeData(await client.callTool("world.undraft", { world })) as Record<
       string,
       unknown
     >;
+    shown = await showOnPage(client, world, options);
   }
   return {
     world,
     url: `${issuer()}/worlds/${world}`,
     ...(options.keepDraft ? { draft: "kept" } : {}),
     ...(typeof visibility.visibility === "string" ? { visibility: visibility.visibility } : {}),
+    ...shown,
     ...(typeof visibility.note === "string" ? { note: visibility.note } : {}),
   };
 }
@@ -687,8 +791,9 @@ export const GIVE_LINKS =
  * the pushed world and why.
  */
 export async function publishGuestWorld(
+  client: Client,
   world: string,
-  options: { message: string; keepDraft: boolean },
+  options: PublishOptions,
   runShell: RunShell,
   log: (line: string) => void,
 ): Promise<Record<string, unknown>> {
@@ -700,12 +805,15 @@ export async function publishGuestWorld(
     );
   await commitAndPush(options.message, runShell, log);
   if (options.keepDraft) return { world, draft: "kept" };
+  // The cover and the clip go on first, so the link is whole when it is given.
+  const shown = await showOnPage(client, world, options);
   try {
     const shared = await shareGuestWorld(guest, world);
     log(GIVE_LINKS);
     return {
       world,
       play_url: shared.play_url,
+      ...shown,
       ...(shared.claim_url ? { claim_url: shared.claim_url } : {}),
       ...(shared.expires_at ? { expires_at: shared.expires_at } : {}),
       visibility: shared.visibility ?? "unlisted",
@@ -717,6 +825,7 @@ export async function publishGuestWorld(
       world,
       pushed: true,
       shared: false,
+      ...shown,
       note: `Pushed, and private to this computer's guest: ${error.message}. zero login signs in to an account that can publish.`,
     };
   }
@@ -859,7 +968,9 @@ export async function runFirstRunCommand(
         parsed.capture.output,
       );
       out(saved.path + "\n");
-      log(`Saved ${saved.mimeType}, ${saved.bytes} bytes. ${SHOW_PICTURE}`);
+      log(
+        `Saved ${saved.mimeType}, ${saved.bytes} bytes${parsed.capture.sheet ? `: ${parsed.capture.sheet} frames of the game, in time order, left to right and top to bottom` : ""}. ${SHOW_PICTURE}`,
+      );
     } else if (parsed.publish) {
       out(JSON.stringify(await publishOn(client, local, parsed.publish, log), null, 2) + "\n");
     } else if (parsed.guide !== undefined) {
@@ -968,7 +1079,7 @@ export function assertPublishable(local: LocalEngine): void {
 export async function publishOn(
   client: Client,
   local: LocalEngine | undefined,
-  options: { message: string; keepDraft: boolean },
+  options: PublishOptions,
   log: (line: string) => void,
 ): Promise<Record<string, unknown>> {
   const { shellResult, shellCode } = await import("./cli-remote.js");
@@ -979,12 +1090,14 @@ export async function publishOn(
     return result;
   };
   return local?.world
-    ? await publishGuestWorld(local.world, options, shell, log)
+    ? await publishGuestWorld(client, local.world, options, shell, log)
     : await publishWorld(client, options, shell, log);
 }
 
 export type CaptureOptions = {
   output?: string;
+  /** With `--sheet`, how many frames the one picture holds. */
+  sheet?: number;
   input: Record<string, unknown>;
   /** Answer what is on screen as text instead of saving an image. */
   describe?: boolean;
@@ -992,15 +1105,56 @@ export type CaptureOptions = {
   json?: boolean;
 };
 
+/** The frames a contact sheet holds: from 2 to this many. */
+export const MOST_SHEET_FRAMES = 16;
+
+/** The size of one frame of a contact sheet, in pixels (16:9). */
+export const SHEET_CELL = { width: 480, height: 270 } as const;
+
+/**
+ * The grid `frames` frames are laid out in: exactly `frames` cells, the
+ * columns no fewer than the rows and as close to them as the count allows.
+ */
+export function sheetGrid(frames: number): { columns: number; rows: number } {
+  let rows = Math.floor(Math.sqrt(frames));
+  while (frames % rows !== 0) rows--;
+  return { columns: frames / rows, rows };
+}
+
+/** The `capture` arguments for a contact sheet of `frames` frames over `seconds`. */
+export function sheetInput(frames: number, seconds: number): Record<string, unknown> {
+  const { columns, rows } = sheetGrid(frames);
+  return {
+    mode: "collage",
+    duration: seconds,
+    grid: `${columns}x${rows}`,
+    width: columns * SHEET_CELL.width,
+    height: rows * SHEET_CELL.height,
+    format: "png",
+  };
+}
+
 export function parseCapture(args: string[]): CaptureOptions {
   let output: string | undefined;
   let input: Record<string, unknown> = {};
   let describe = false;
   let json = false;
+  let sheet: number | undefined;
+  let seconds: number | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === "-o" || flag === "--output") output = required(args, ++i, flag);
-    else if (flag === "--describe") describe = true;
+    else if (flag === "--sheet") {
+      const n = Number(required(args, ++i, flag));
+      if (!Number.isInteger(n) || n < 2 || n > MOST_SHEET_FRAMES)
+        throw new Error(`--sheet takes how many frames the picture holds, from 2 to ${MOST_SHEET_FRAMES}`);
+      sheet = n;
+    } else if (flag === "--seconds") {
+      const n = Number(required(args, ++i, flag));
+      if (!Number.isFinite(n) || n <= 0 || n > 60)
+        throw new Error("--seconds takes the seconds a sheet spans, above 0 and at most 60");
+      seconds = n;
+    } else if (flag === "--describe") describe = true;
     else if (flag === "--json") json = true;
     else if (args[i] === "--input") {
       const parsed: unknown = JSON.parse(required(args, ++i, "--input"));
@@ -1009,8 +1163,15 @@ export function parseCapture(args: string[]): CaptureOptions {
       input = parsed as Record<string, unknown>;
     } else
       throw new Error(
-        `Unexpected argument: ${args[i]}\nUsage: zero capture [-o <file.png>] | zero capture --describe [--json]`,
+        `Unexpected argument: ${args[i]}\nUsage: zero capture [-o <file.png>] | zero capture --sheet <n> [--seconds <s>] [-o <file.png>] | zero capture --describe [--json]`,
       );
+  }
+  if (seconds !== undefined && sheet === undefined)
+    throw new Error("--seconds goes with --sheet: the seconds the sheet's frames span");
+  if (sheet !== undefined) {
+    if (describe) throw new Error("--sheet saves a picture and --describe answers text; take one, then the other");
+    if (output && !/\.png$/i.test(output)) throw new Error("--sheet writes a PNG: name the file with .png");
+    return { output, sheet, input: { ...input, ...sheetInput(sheet, seconds ?? 4) } };
   }
   if (describe && output)
     throw new Error("--describe answers in text and saves no image; drop -o, or take the image with a second zero capture");
@@ -1073,20 +1234,32 @@ export async function describeScreen(client: Client): Promise<{ text: string } &
   return value as { text: string } & Record<string, unknown>;
 }
 
-export function parsePublish(args: string[]): { message: string; keepDraft: boolean } {
+export function parsePublish(args: string[]): PublishOptions {
   let message = "Publish from the zero CLI";
   let keepDraft = false;
+  let cover: string | undefined;
+  let clip: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === "-m" || flag === "--message") message = required(args, ++i, flag);
     else if (args[i] === "--keep-draft") keepDraft = true;
+    else if (flag === "--cover") cover = resolve(required(args, ++i, flag));
+    else if (flag === "--clip") clip = resolve(required(args, ++i, flag));
     else
       throw new Error(
-        `Unexpected argument: ${args[i]}\nUsage: zero publish [-m "<message>"] [--keep-draft]`,
+        `Unexpected argument: ${args[i]}\nUsage: zero publish [-m "<message>"] [--cover <image>] [--clip <clip.mp4>] [--keep-draft]`,
       );
   }
   if (!message.trim()) throw new Error("-m needs a message");
-  return { message, keepDraft };
+  if (cover && !/\.(png|jpe?g|webp)$/i.test(cover))
+    throw new Error("--cover takes a picture: a .png, .jpg or .webp (zero capture -o shot.png takes one)");
+  if (clip && !/\.mp4$/i.test(clip))
+    throw new Error("--clip takes an MP4 (zero record -o clip.mp4 films one)");
+  for (const [flag, path] of [["--cover", cover], ["--clip", clip]] as const)
+    if (path && !existsSync(path)) throw new Error(`${flag}: there is no file ${path}`);
+  if (keepDraft && (cover || clip))
+    throw new Error("--cover and --clip go on the published page; --keep-draft publishes none");
+  return { message, keepDraft, ...(cover ? { cover } : {}), ...(clip ? { clip } : {}) };
 }
 
 function parseGuide(args: string[]): { topic?: string } {
