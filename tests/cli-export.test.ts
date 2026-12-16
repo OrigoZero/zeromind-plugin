@@ -7,7 +7,11 @@ import { createHash } from "node:crypto";
 const zm = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
 const net = vi.hoisted(() => ({ request: vi.fn() }));
 const who = vi.hoisted(() => ({ local: vi.fn(), guest: vi.fn(), bearer: vi.fn() }));
-vi.mock("../src/zeromind-client.js", () => ({ zmPost: zm.post, zmGet: zm.get }));
+vi.mock("../src/zeromind-client.js", () => ({
+  zmPost: zm.post,
+  zmGet: zm.get,
+  issuer: () => "https://origozero.example",
+}));
 vi.mock("../src/network.js", () => ({ request: net.request }));
 vi.mock("../src/local-engine.js", () => ({ runningLocalEngine: who.local }));
 vi.mock("../src/guest.js", () => ({ storedGuest: who.guest }));
@@ -136,6 +140,16 @@ describe("downloadExport", () => {
       () => {},
     );
     expect(readFileSync(join(dir, "a.zip"))).toEqual(bytes);
+    // The signed link ZeroMind answers is relative to its own address.
+    await downloadExport(
+      view({ download_url: "/v1/worlds/w/exports/e/download?link=abc", zip_sha256: sha }) as never,
+      join(dir, "c.zip"),
+      () => {},
+    );
+    expect(net.request).toHaveBeenLastCalledWith(
+      "https://origozero.example/v1/worlds/w/exports/e/download?link=abc",
+      expect.anything(),
+    );
     await expect(
       downloadExport(
         view({ download_url: "https://x/zip", zip_sha256: "0".repeat(64) }) as never,

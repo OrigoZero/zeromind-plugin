@@ -11,7 +11,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { request } from "./network.js";
-import { zmGet, zmPost } from "./zeromind-client.js";
+import { issuer, zmGet, zmPost } from "./zeromind-client.js";
 
 export const EXPORT_HELP = `zero export --web <dir> [--world <guid>] [--commit <commit or branch>]
                                         write the published world as a static web folder that plays from
@@ -167,7 +167,9 @@ export async function downloadExport(
   log: (line: string) => void,
 ): Promise<void> {
   log(`Downloading ${Math.ceil((view.size_bytes ?? 0) / 1048576)} MiB.`);
-  const response = await request(view.download_url!, {
+  // ZeroMind answers the signed link relative to its own address.
+  const url = new URL(view.download_url!, issuer()).toString();
+  const response = await request(url, {
     signal: AbortSignal.timeout(30 * 60 * 1000),
   });
   if (!response.ok || !response.body)
