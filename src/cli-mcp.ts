@@ -214,27 +214,35 @@ export class ZeroMcpServer {
     };
   }
 
-  /** Every tool served now: this server's own, then the engine's or the catalogue's. */
+  /**
+   * Every tool served now: this server's own, then the engine's and the
+   * catalogue's. A source that cannot list its tools is logged and left out;
+   * the engine's tools then come from the list kept at its last start, so the
+   * host always holds this server's own tools and the engine's.
+   */
   private async tools(): Promise<unknown[]> {
     const local = this.deps.local();
-    let served: unknown[];
+    let engine: unknown[] | undefined;
     if (local) {
-      served = await local.tools.listTools();
-      this.localNames = { key: local.key, names: new Set(served.map(nameOf)) };
-      this.deps.saveTools(served);
-      const hosted = await this.deps.hosted();
-      if (hosted) {
-        const seen = new Set(served.map(nameOf));
-        try {
-          served = [...served, ...(await hosted.listTools()).filter((t) => !seen.has(nameOf(t)))];
-        } catch (error) {
-          this.log(`The hosted ZeroMind tools are not listed: ${(error as Error).message}`);
-        }
+      try {
+        engine = await local.tools.listTools();
+        this.localNames = { key: local.key, names: new Set(engine.map(nameOf)) };
+        this.deps.saveTools(engine);
+      } catch (error) {
+        this.log(`The engine on this computer did not list its tools: ${(error as Error).message}`);
       }
-    } else {
-      const hosted = await this.deps.hosted();
-      served = hosted ? await hosted.listTools() : this.deps.savedTools();
     }
+    let catalogue: unknown[] | undefined;
+    try {
+      const hosted = await this.deps.hosted();
+      if (hosted) catalogue = await hosted.listTools();
+    } catch (error) {
+      this.log(`The hosted ZeroMind tools are not listed: ${(error as Error).message}`);
+    }
+    // Signed in with no engine here, the catalogue serves the engine's tools.
+    if (!engine && (local || !catalogue)) engine = this.deps.savedTools();
+    const seen = new Set((engine ?? []).map(nameOf));
+    const served = [...(engine ?? []), ...(catalogue ?? []).filter((t) => !seen.has(nameOf(t)))];
     return [...OWN_TOOLS, ...served.filter((tool) => !OWN_NAMES.has(nameOf(tool)))];
   }
 

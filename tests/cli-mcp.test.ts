@@ -313,6 +313,34 @@ it("signed in, serves the hosted catalogue, and a local engine's tools go to the
   expect(asked.slice(-2)).toEqual(["local:execute", "hosted:world.create"]);
 });
 
+it("a source that cannot list its tools leaves its own tools and the engine's kept list served", async () => {
+  const kept = [{ name: "execute" }, { name: "capture" }];
+  const refusing: ToolSource = {
+    listTools: async () => {
+      throw new Error("HTTP 401");
+    },
+    callTool: async () => ({ content: [] }),
+  };
+  // Signed in with a credential the catalogue refuses, and no engine here.
+  const signedIn = fakeDeps({ signedIn: true, saved: kept });
+  signedIn.deps.hosted = async () => refusing;
+  const listed = await serve(signedIn.deps).ask("tools/list");
+  expect(listed.error).toBeUndefined();
+  expect(names(listed)).toEqual(["new_game", "publish_game", "close_engine", "execute", "capture"]);
+  // An engine here that does not answer its listing.
+  const silent = fakeDeps({ saved: kept });
+  silent.deps.local = () => ({ key: "1", tools: refusing });
+  const fromKept = await serve(silent.deps).ask("tools/list");
+  expect(fromKept.error).toBeUndefined();
+  expect(names(fromKept)).toEqual([
+    "new_game",
+    "publish_game",
+    "close_engine",
+    "execute",
+    "capture",
+  ]);
+});
+
 it("answers the protocol's own requests and refuses what it does not serve", async () => {
   const { deps } = fakeDeps();
   const { ask } = serve(deps);
