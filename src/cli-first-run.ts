@@ -766,7 +766,8 @@ export async function readGuide(client: Client, topic: string | undefined): Prom
 function localClient(local: LocalEngine, log: (line: string) => void): EngineClient {
   // While a local engine runs, these commands reach it; say so, since a
   // signed-in person may also have an engine in ZeroMind.
-  log(`(local engine "${local.name}"; zero close stops it)`);
+  const close = runningLocalEngines().length > 1 ? `zero close ${engineFlag(local.name)}` : "zero close";
+  log(`(local engine "${local.name}"; ${close} stops it)`);
   return new LocalEngineClient(local);
 }
 
