@@ -563,9 +563,14 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 ## Releasing
 
 1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it, then `npm run build && node tools/render-agent-plugins.mjs` to carry the version into the ChatGPT and Grok Build plugins.
-2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version. Beside it, the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`, then `tools/ci.sh release vX.Y.Z`. It checks the tag in a throwaway container and the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`.
 
-Publishing authenticates with npm trusted publishing when `@origozero/zeromind` and `@origozero/zero` name `OrigoZero/zeromind-plugin`'s `publish.yml` as their trusted publisher, and otherwise with the `NPM_TOKEN` secret, a token that can publish every package of the `@origozero` npm org.
+3. `NODE_AUTH_TOKEN=<token> tools/ci.sh npm vX.Y.Z` publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version. The token is one that can publish every package of the `@origozero` npm org. The packages carry no provenance: npm signs it only for a build on a hosted CI runner.
+4. `tools/ci.sh matrix` runs the platform matrix against the release the live line now serves.
+
+## Checks
+
+GitHub Actions is off in this repository. Every OrigoZero job runs on a machine of ours, never on a GitHub-hosted runner, and a runner of ours registered to a public repository would take a stranger's pull request once somebody approved its run. So checks are run by a maintainer: `tools/ci.sh check <branch>` lints, builds and tests a branch of this repository in a container made for that run. A fork's pull request is read first and, when it is wanted, brought onto a branch here; nothing a fork holds is run as it is.
 
 ## Security
 
