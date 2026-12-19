@@ -373,7 +373,7 @@ Verify with `node --version`.
 npx -y @origozero/zeromind link
 ```
 
-The bundle carries the skills and an `.mcp.json` that reads this machine's link each time Claude Code connects ([`hooks/sign-in-headers.mjs`](hooks/sign-in-headers.mjs)), so linking again, from the CLI or the engine, needs nothing done here. On a machine that is not linked, sign in through the browser from `/mcp`. A link kept under another `ZEROMIND_CONFIG_DIR` is found when Claude Code runs with that variable set. Claude Code passes no variable that looks like a credential to a plugin, so a machine that has only an exported `ZEROMIND_INSTALL_SECRET` names it in an entry of its own: `claude mcp add --transport http zeromind https://origozero.ai/mcp --header 'Authorization: Bearer ${ZEROMIND_INSTALL_SECRET}'` (the single quotes keep the secret off the command line).
+The bundle carries the skills and an `.mcp.json` that reads this machine's link each time Claude Code connects ([`hooks/sign-in-headers.mjs`](hooks/sign-in-headers.mjs)), so linking again, from the CLI or the engine, needs nothing done here. On a machine that is not linked, sign in through the browser from `/mcp`. A link kept under another `ZEROMIND_CONFIG_DIR` is found when Claude Code runs with that variable set. Claude Code passes no variable that looks like a credential to a plugin, so a machine that has only an exported `ZEROMIND_INSTALL_SECRET` names it in an entry of its own, as the plugin says when a session starts there: `claude mcp add --scope user --transport http zeromind https://origozero.ai/mcp --header 'Authorization: Bearer ${ZEROMIND_INSTALL_SECRET}'` (the single quotes keep the secret off the command line).
 
 ### Every other harness
 

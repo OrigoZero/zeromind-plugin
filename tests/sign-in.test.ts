@@ -390,3 +390,31 @@ it("the Claude Code plugin reads the sign-in itself at each connection", async (
   linkFile(two, "person", { session_token: "ses_person", install_name: "zero-cli" });
   expect(helper()).toEqual({});
 });
+
+it("the Claude Code plugin tells a person who only exports the secret the one step, and nobody else", async () => {
+  const note = (env: Record<string, string> = {}) =>
+    spawnSync(process.execPath, [join(process.cwd(), "hooks/exported-secret.mjs")], {
+      cwd: home,
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ZEROMIND_CONFIG_DIR: config, ...env },
+      encoding: "utf8",
+    }).stdout;
+  const exported = { ZEROMIND_INSTALL_SECRET: "ins_sec_exported" };
+  const hooks = JSON.parse(readFileSync("hooks/hooks.json", "utf8")).hooks;
+  expect(hooks.SessionStart[0].hooks[0].command).toBe('node "${CLAUDE_PLUGIN_ROOT}/hooks/exported-secret.mjs"');
+  expect(note()).toBe("");
+  const { systemMessage } = JSON.parse(note(exported));
+  expect(systemMessage).toContain(
+    "claude mcp add --scope user --transport http zeromind https://origozero.ai/mcp --header 'Authorization: Bearer ${ZEROMIND_INSTALL_SECRET}'",
+  );
+  expect(systemMessage).not.toContain("ins_sec_exported");
+  // The step is done.
+  write(join(home, ".claude.json"), '{"mcpServers":{"zeromind":{"headers":{"Authorization":"Bearer ${ZEROMIND_INSTALL_SECRET}"}}}}');
+  expect(note(exported)).toBe("");
+  rmSync(join(home, ".claude.json"));
+  // Linked, or copied into Claude Code's settings: the plugin finds it.
+  linkFile(await install("ada"), "ada");
+  expect(note(exported)).toBe("");
+  rmSync(join(config, "session.json"));
+  write(join(home, ".claude/settings.json"), { env: exported });
+  expect(note(exported)).toBe("");
+});
