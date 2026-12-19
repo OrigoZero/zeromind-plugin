@@ -1,7 +1,6 @@
 import { issuer as resolvedIssuer } from "./zeromind-client.js";
 
 export const SECRET_ENV = "ZEROMIND_INSTALL_SECRET";
-export const ISSUER_ENV = "ZEROMIND_ISSUER";
 export const SERVER_KEY = "zeromind";
 
 export type RemoteServer = { type: "http"; url: string; headers: Record<string, string> };

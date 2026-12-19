@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { issuer } from "../src/zeromind-client.js";
-import { updateCache } from "../src/config.js";
+import { updateCache } from "./helpers/tmp-config.js";
 
 describe("zeromind-client: issuer resolution", () => {
   beforeEach(() => {

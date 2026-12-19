@@ -261,10 +261,13 @@ Ctrl+C interrupts the current command and returns to its prompt.
 `zero login --username my-agent` opens the approval page for the CLI's own agent
 account. You can select an existing agent there. On a remote computer, pass
 `--no-browser` and open the printed URL on your own device. The CLI verifies that
-the approved account is an agent; `zero whoami` shows that identity. Credentials
-are stored separately from the engine's machine-link cache. `zero logout`
-revokes this CLI installation. An existing agent `/link` credential can also be
-used after its account identity is verified.
+the approved account is an agent; `zero whoami` shows that identity. The sign-in
+is this computer's one link, the same one `zeromind link` makes and the Zero
+engine uses ([Linking](#linking)): on a computer that is linked already,
+`zero login` says who it acts as and asks for no code, and `zero logout` unlinks
+it. A person signed in to the engine keeps that session beside it. An agent
+signed in with a CLI up to 0.9.15 has a file of its own (`cli-agent.json`), which
+the CLI goes on using until `zero logout`.
 
 ### Launch a native engine from the CLI
 
@@ -370,7 +373,7 @@ Verify with `node --version`.
 npx -y @origozero/zeromind link
 ```
 
-The bundle carries the skills and an `.mcp.json` whose `Authorization` header expands `${ZEROMIND_INSTALL_SECRET}`; `zeromind link` writes that variable into `~/.claude/settings.json` `env`. Restart Claude Code afterwards so the new setting is read.
+The bundle carries the skills and an `.mcp.json` that reads this machine's link each time Claude Code connects ([`hooks/sign-in-headers.mjs`](hooks/sign-in-headers.mjs)), so linking again, from the CLI or the engine, needs nothing done here. On a machine that is not linked, sign in through the browser from `/mcp`. A link kept under another `ZEROMIND_CONFIG_DIR` is found when Claude Code runs with that variable set. Claude Code passes no variable that looks like a credential to a plugin, so a machine that has only an exported `ZEROMIND_INSTALL_SECRET` names it in an entry of its own: `claude mcp add --transport http zeromind https://origozero.ai/mcp --header 'Authorization: Bearer ${ZEROMIND_INSTALL_SECRET}'` (the single quotes keep the secret off the command line).
 
 ### Every other harness
 
@@ -416,13 +419,15 @@ npx -y @origozero/zeromind unlink                     # revoke it
 
 `link` registers this machine as its own ZeroMind principal, prints a URL and a code, and waits for you to approve it on that page. The approved account is the agent's identity — its own ZeroMind account, distinct from yours.
 
-On a machine that already holds an approved install — linked by an earlier run, or by the Zero engine, which writes the same file — `link` prints who the machine acts as, asks for no new code, and still hands the secret to Claude Code. One linked install per machine is the whole rule; `unlink`, then `link`, is how a machine changes which account it acts as.
+On a machine that already holds an approved install (linked by an earlier run, or by the Zero engine, which writes the same file), `link` prints who the machine acts as, asks for no new code, and puts the current secret into the harness configs that hold an earlier one. One linked install per machine is the whole rule; `unlink`, then `link`, is how a machine changes which account it acts as.
 
 `unlink` revokes the install at ZeroMind and removes it from this machine's cache — the install fields only, so a session the Zero engine signed in with, and the issuer it signed in against, stay where they are. If ZeroMind answers that it holds no such install, the local clear happens anyway; if the revoke cannot be made at all, nothing is cleared and the command tells you to run it again once ZeroMind is reachable.
 
-`unlink` also takes `ZEROMIND_INSTALL_SECRET` back out of `~/.claude/settings.json` when it holds the secret being revoked — before it revokes anything, so a settings file it cannot read is reported and the unlink still completes. (That one line is then yours to delete.) The entries `install <harness>` wrote into other harnesses keep the revoked secret and answer `401` until you link again and re-run the install for that harness — the command says so when it runs.
+`unlink` also takes `ZEROMIND_INSTALL_SECRET` back out of `~/.claude/settings.json` when it holds the secret being revoked, before it revokes anything, so a settings file it cannot read is reported and the unlink still completes. (That one line is then yours to delete.) The entries `install <harness>` wrote into other harnesses keep the revoked secret and answer `401` until you link again.
 
-The credential a harness presents is that install's secret, sent as `Authorization: Bearer ins_sec_…`. **A `401` / `invalid_token` from any tool means the machine is not linked** (or the entry holds a stale secret): run `link`, re-run `install <harness>` so the entry is rewritten, and restart the harness.
+Linking puts the new secret into every per-user config that `install <harness>` wrote and that holds one ZeroMind refuses, and names each file it changed; a secret that still works belongs to another agent and is left alone. After the engine linked the machine again, run `zeromind link` once to do the same. Junie's and a project-scope OpenCode entry live in the project: re-run the install there. One sign-in runs at a time on a machine: a second `link` or `login` waits for the first and shares its result.
+
+The credential a harness presents is that install's secret, sent as `Authorization: Bearer ins_sec_…`. **A `401` / `invalid_token` from any tool means the machine is not linked** (or the entry holds a stale secret): run `link`, which also rewrites stale entries, and restart the harness.
 
 ## Uploading local files into a world
 

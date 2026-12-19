@@ -11,7 +11,11 @@ export type SessionCache = {
   install_secret?: string;
   install_private_key?: string;
   install_name?: string;
+  /** The account the file signs in as. */
   user_id?: string;
+  /** The agent `install_secret` was approved as, recorded where that approval was read. */
+  install_user_id?: string;
+  username?: string;
 };
 
 export const cacheDir = (): string => {
@@ -85,11 +89,6 @@ const changeCache = <T>(change: (file: CacheFile) => T): Promise<T> => {
   );
 };
 
-export const updateCache = (patch: Partial<SessionCache>): Promise<SessionCache> =>
-  changeCache((file) => file.write({ ...(file.current ?? {}), ...patch }));
-
-export const deleteCache = (): Promise<void> => changeCache((file) => file.remove());
-
 /**
  * Change the session file by a function of what it holds at the moment of the
  * change, under the lock. `decide` answers the file's next content, or
@@ -111,22 +110,28 @@ const INSTALL_FIELDS = [
   "install_secret",
   "install_private_key",
   "install_name",
-  "user_id",
+  "install_user_id",
 ] as const;
 
 /**
  * Remove the machine's link from the cache and leave everything else in it.
  * A `session_token` that is the install secret under another name is that
  * same credential and goes with it; a file left holding nothing is deleted.
+ * A file that holds another install than `secret`'s by now is left as it is.
  */
-export const clearInstall = (): Promise<SessionCache | undefined> =>
+export const clearInstall = (secret: string): Promise<SessionCache | undefined> =>
   changeCache((file) => {
     const cache = file.current;
-    if (!cache) return undefined;
-    const secret = installSecret(cache);
+    if (!cache || installSecret(cache) !== secret) return cache;
     const next: SessionCache = { ...cache };
     for (const field of INSTALL_FIELDS) delete next[field];
-    if (next.session_token && next.session_token === secret) delete next.session_token;
+    const own = !cache.session_token || cache.session_token === secret;
+    if (own) delete next.session_token;
+    // The file's account goes with the link unless it is the person's beside it.
+    if (own || cache.user_id === approvedUser(cache)) {
+      delete next.user_id;
+      delete next.username;
+    }
     if (Object.keys(next).length === 0) {
       file.remove();
       return undefined;
@@ -137,3 +142,20 @@ export const clearInstall = (): Promise<SessionCache | undefined> =>
 /** The install secret: its own field, else a session token that has the install shape. */
 export const installSecret = (c: SessionCache | undefined): string | undefined =>
   c?.install_secret ?? (c?.session_token?.startsWith("ins_sec_") ? c.session_token : undefined);
+
+/** The label the installs this CLI registers carry in the approver's list of installs. */
+export const INSTALL_NAME = "zero-cli";
+
+/**
+ * The user a cache records its install as approved as. Files from before
+ * `install_user_id` record it as `user_id`, which beside a person's own
+ * session names that person in a file this CLI registered its install in.
+ */
+export const approvedUser = (cache: SessionCache | undefined): string | undefined => {
+  if (!cache) return undefined;
+  const beside = cache.session_token && cache.session_token !== installSecret(cache);
+  return (
+    cache.install_user_id ??
+    (beside && cache.install_name === INSTALL_NAME ? undefined : cache.user_id)
+  );
+};

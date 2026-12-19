@@ -1,12 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startMockServer, type MockServerHandle } from "../tools/mock-zeromind/index.js";
-import { clearClaudeEnv, linkMachine, writeClaudeEnv } from "../src/cli-link.js";
-import { installSecret, loadCache, updateCache } from "../src/config.js";
-import { runLinkCli } from "../src/cli-link.js";
+import { linkMachine } from "../src/cli-link.js";
+import { clearClaudeEnv, writeClaudeEnv } from "../src/pasted-secrets.js";
+import { installSecret, loadCache } from "../src/config.js";
+import { updateCache } from "./helpers/tmp-config.js";
 
 describe("zeromind link", () => {
   beforeEach(() => {
@@ -56,34 +57,6 @@ describe("zeromind link", () => {
     await mock.stop();
   });
 
-  it("still hands the secret to Claude Code when the machine was already linked", async () => {
-    const mock: MockServerHandle = await startMockServer();
-    process.env.ZEROMIND_ISSUER = mock.url;
-    const home = mkdtempSync(join(tmpdir(), "zm-home-"));
-    mkdirSync(join(home, ".claude"));
-    const previousHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-    await updateCache({ install_id: "inst_engine", install_secret: "ins_sec_engine", user_id: "usr_engine" });
-    const printed: string[] = [];
-    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      printed.push(String(chunk));
-      return true;
-    });
-    try {
-      await runLinkCli(["link"]);
-    } finally {
-      write.mockRestore();
-      process.env.HOME = previousHome.HOME;
-      process.env.USERPROFILE = previousHome.USERPROFILE;
-    }
-    const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
-    expect(settings.env.ZEROMIND_INSTALL_SECRET).toBe("ins_sec_engine");
-    expect(printed.join("")).toContain("Already linked");
-    expect(mock.state.linkCodeRequests).toBe(0);
-    await mock.stop();
-  });
-
   it("still reports the link when ZeroMind cannot be reached, without a handle", async () => {
     process.env.ZEROMIND_ISSUER = "http://127.0.0.1:9";
     await updateCache({ install_id: "inst_off", install_secret: "ins_sec_off", user_id: "usr_off" });
@@ -93,7 +66,8 @@ describe("zeromind link", () => {
   });
 
   it("asks for a code when the install was registered but never approved", async () => {
-    const mock: MockServerHandle = await startMockServer({ approveAfterPolls: 1 });
+    // The sign-in is looked up before and after the wait for its turn, then polled.
+    const mock: MockServerHandle = await startMockServer({ approveAfterPolls: 3 });
     process.env.ZEROMIND_ISSUER = mock.url;
     const registered = (await (
       await fetch(`${mock.url}/v1/installs/register`, {

@@ -238,7 +238,7 @@ export function unreachableReason(
 ): Unreachable {
   const target = new URL(url);
   const host = hostOf(target);
-  const { messages, codes } = causeChain(error);
+  const { messages, codes } = causeChain(error instanceof NoAnswer ? error.cause : error);
   const said = messages.join("\n");
   const proxy = bypassesProxy(target, named(env, "NO_PROXY", "no_proxy"))
     ? undefined
@@ -294,8 +294,12 @@ export function describeUnreachable(url: string | URL, error: unknown): string {
   return `Could not reach ${hostOf(url)}: ${detail}. ${fix}`;
 }
 
-/** Whether `error` is a request that got no answer, as `fetch` reports one. */
+/** A request that got no answer, in words: which host, why, and what to change. */
+export class NoAnswer extends Error {}
+
+/** Whether `error` is a request that got no answer, as `fetch` or {@link reach} reports one. */
 export function noAnswer(error: unknown): boolean {
+  if (error instanceof NoAnswer) return true;
   if (!(error instanceof TypeError) || error.message !== "fetch failed") return false;
   // A redirect the request refused is the host answering.
   return !causeChain(error).messages.some((message) => /redirect/i.test(message));
@@ -310,7 +314,7 @@ export async function reach<T>(url: string | URL, request: () => Promise<T>): Pr
     return await request();
   } catch (error) {
     if (!noAnswer(error)) throw error;
-    throw new Error(describeUnreachable(url, error), { cause: error });
+    throw new NoAnswer(describeUnreachable(url, error), { cause: error });
   }
 }
 

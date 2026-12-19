@@ -3,9 +3,8 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { fetch } from "undici";
 import { issuer } from "./zeromind-client.js";
-import { unreachableReason } from "./network.js";
+import { request, unreachableReason } from "./network.js";
 
 const run = promisify(execFile);
 
@@ -190,7 +189,7 @@ export async function machineServices(): Promise<DoctorServices> {
     cLibrary: machineCLibrary(),
     osRelease: readOsRelease(),
     feed: async (url) => {
-      const response = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: "error" });
+      const response = await request(url, { signal: AbortSignal.timeout(20000), redirect: "error" });
       if (!response.ok) return { ok: false, status: response.status };
       const manifest = (await response.json()) as {
         Assets?: Array<{ Version?: string; Type?: string }>;
@@ -208,18 +207,11 @@ export async function machineServices(): Promise<DoctorServices> {
       return { ok: true, status: response.status, latest: versions[0] };
     },
     agent: async () => {
-      const { readState } = await import("./cli-state.js");
-      const { loadCache, installSecret } = await import("./config.js");
-      const { verifyAgent } = await import("./cli-agent.js");
-      // The credential cliBearer would use, checked with the service.
-      const own = readState<{ install_secret?: string; session_token?: string; user_id?: string }>(
-        "cli-agent.json",
-      );
-      if (own && !own.user_id)
-        return { error: "a zero login was started and has not been approved" };
-      const secret = own ? installSecret(own) : installSecret(loadCache());
-      if (!secret) return { error: "not signed in" };
+      const { currentSecret, verifyAgent } = await import("./cli-agent.js");
       try {
+        // The credential cliBearer would use, checked with the service.
+        const secret = currentSecret();
+        if (!secret) return { error: "not signed in" };
         return { username: (await verifyAgent(secret, issuer(), { attempts: 1 })).username };
       } catch (error) {
         return { error: (error as Error).message };

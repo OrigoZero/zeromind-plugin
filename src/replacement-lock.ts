@@ -28,8 +28,15 @@ export const REPLACEMENT_LOCK_WAIT_MS = 10_000;
 export const replacementLockPath = (path: string): string =>
   join(dirname(path), `.${basename(path)}.lock`);
 
-/** A program that takes the lock named by `ZERO_LOCK_PATH`, prints `locked`, and holds it until stdin closes. */
-export type LockHolder = { program: string; args: string[] };
+/** Another process held the lock for the whole wait. */
+export class LockHeld extends Error {}
+
+/**
+ * A program that takes the lock named by `ZERO_LOCK_PATH`, prints `locked`,
+ * and holds it until stdin closes. One that cannot bound its own wait
+ * (`endless`) is stopped when the wait is over.
+ */
+export type LockHolder = { program: string; args: string[]; endless?: boolean };
 
 const PERL_HOLDER = [
   "use Fcntl qw(:flock O_RDWR O_CREAT);",
@@ -60,15 +67,10 @@ export function lockHolders(platform: NodeJS.Platform = process.platform): LockH
     ];
   return [
     {
+      // No `-w`: BusyBox's flock (Alpine) does not know it.
       program: "flock",
-      args: [
-        "-x",
-        "-w",
-        "$ZERO_LOCK_WAIT",
-        "$ZERO_LOCK_PATH",
-        "-c",
-        "echo locked; exec cat >/dev/null",
-      ],
+      args: ["-x", "$ZERO_LOCK_PATH", "-c", "echo locked; exec cat >/dev/null"],
+      endless: true,
     },
     { program: "perl", args: ["-e", PERL_HOLDER] },
   ];
@@ -87,10 +89,8 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
     ZERO_LOCK_PATH: lockPath,
     ZERO_LOCK_WAIT: String(Math.max(1, Math.ceil(waitMs / 1000))),
   };
-  // `flock` takes its file and its wait as arguments; they are named in the environment for every holder.
-  const args = holder.args.map((a) =>
-    a === "$ZERO_LOCK_PATH" ? lockPath : a === "$ZERO_LOCK_WAIT" ? env.ZERO_LOCK_WAIT : a,
-  );
+  // `flock` takes its file as an argument; it is named in the environment for every holder.
+  const args = holder.args.map((a) => (a === "$ZERO_LOCK_PATH" ? lockPath : a));
   const started = Date.now();
   let child: ChildProcessWithoutNullStreams;
   try {
@@ -103,9 +103,23 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
     let errors = "";
     let settled = false;
     const exited = new Promise<void>((done) => child.once("close", () => done()));
+    const stillHeld = () =>
+      new LockHeld(
+        `${lockPath} is held by another writer and was not released within ${waitMs} ms`,
+      );
+    // Its stdin closes too, so one that took the lock at this very moment lets go of it.
+    const timer = holder.endless
+      ? setTimeout(() => {
+          settle(stillHeld());
+          child.stdin.end();
+          child.kill();
+        }, waitMs)
+      : undefined;
+    child.stdin.on("error", () => undefined);
     const settle = (value: Held | string | Error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       if (value instanceof Error) reject(value);
       else resolve(value);
     };
@@ -124,7 +138,6 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
         settle({
           release: async () => {
             // A holder that already exited released the lock with it; its closed pipe is not an error.
-            child.stdin.on("error", () => undefined);
             child.stdin.end();
             await exited;
           },
@@ -135,11 +148,7 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
       // A holder that gave up after the whole wait found the lock held; one that
       // stopped at once could not run here (a program without these options).
       if (Date.now() - started >= waitMs || code === 75)
-        settle(
-          new Error(
-            `${lockPath} is held by another writer and was not released within ${waitMs} ms`,
-          ),
-        );
+        settle(stillHeld());
       else settle(`${holder.program} stopped (${code}): ${errors.trim() || "no output"}`);
     });
   });
@@ -156,10 +165,17 @@ export async function withReplacementLock<T>(
   options: { waitMs?: number; holders?: LockHolder[] } = {},
 ): Promise<T> {
   const waitMs = options.waitMs ?? REPLACEMENT_LOCK_WAIT_MS;
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const lockPath = replacementLockPath(path);
-  // Created owner-only, as the engine creates it, before a holder opens it.
-  closeSync(openSync(lockPath, "a", 0o600));
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    // Created owner-only, as the engine creates it, before a holder opens it.
+    closeSync(openSync(lockPath, "a", 0o600));
+  } catch (error) {
+    throw new Error(
+      `Cannot write in ${dirname(path)} (${(error as NodeJS.ErrnoException).code}), where this computer's ZeroMind sign-in is kept. Make it writable, or set ZEROMIND_CONFIG_DIR to a folder that is.`,
+      { cause: error },
+    );
+  }
   const holders = options.holders ?? lockHolders();
   let held: Held | undefined;
   const reasons: string[] = [];

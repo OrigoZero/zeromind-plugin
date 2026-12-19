@@ -1,11 +1,9 @@
-import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import {
-  BLOCK_BEGIN,
-  BLOCK_END,
   copyPluginBundle,
   editJsonEntry,
   removeJsonEntry,
@@ -17,8 +15,13 @@ import {
   upsertYamlMapEntry,
   writeOwnedFile,
 } from "./config-edit.js";
-import { writeClaudeEnv } from "./cli-link.js";
 import { cachePath, installSecret, loadCache } from "./config.js";
+import {
+  claudeSettingsPath,
+  harnessConfig,
+  restrictToOwner,
+  writeClaudeEnv,
+} from "./pasted-secrets.js";
 import {
   remoteServer,
   remoteUrl,
@@ -162,15 +165,6 @@ const tryShell = (
   }
 };
 
-/** What a command printed, or undefined if it could not be run. */
-const shellOutput = (cmd: string, args: string[]): string | undefined => {
-  try {
-    return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  } catch {
-    return undefined;
-  }
-};
-
 /** The literal descriptor for harnesses that read no environment in their config. */
 const literalServer = (harness: string): RemoteServer => {
   const secret = installSecret(loadCache());
@@ -188,39 +182,9 @@ const urlHeaders = (s: RemoteServer): { url: string; headers: Record<string, str
   headers: s.headers,
 });
 
-/** A config file now holding the install secret belongs to its owner alone. */
-const restrictToOwner = (path: string): void => {
-  if (platform() === "win32") return;
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // The harness may hold the file open; the entry is written either way.
-  }
-};
-
 /** What a manual step tells the user to add, wherever their harness keeps MCP servers. */
 const manualEntry = (harness: string): string =>
   `  url: ${remoteUrl()}\n  header Authorization: Bearer <this machine's install_secret from ${cachePath()}>\n  header X-ZM-Harness: ${harness}`;
-
-/**
- * `codex mcp add` takes `--url` for a streamable HTTP server. It can stand
- * in for the config.toml edit only when it can also carry the two headers
- * the server is reached with, which the CLI advertises as `--header`.
- */
-const codexAddCarriesHeaders = (): boolean => {
-  const help = shellOutput("codex", ["mcp", "add", "--help"]);
-  return help !== undefined && help.includes("--url") && help.includes("--header");
-};
-
-/** VS Code's per-user config directory, home to both Copilot's and Cline's settings. */
-const vscodeUserDir = (): string => {
-  const home = homedir();
-  if (platform() === "win32") {
-    return join(process.env.APPDATA ?? join(home, "AppData/Roaming"), "Code/User");
-  }
-  if (platform() === "darwin") return join(home, "Library/Application Support/Code/User");
-  return join(home, ".config/Code/User");
-};
 
 const loadSkillFile = (skillDir: string): string => {
   const p = join(PKG_ROOT, "skills", skillDir, "SKILL.md");
@@ -350,7 +314,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
           // set. The secret goes into settings.json, which is restricted.
           // An earlier version of this installer wrote the entry into
           // settings.json, where nothing reads it; take that one out.
-          const stale = expand("~/.claude/settings.json");
+          const stale = claudeSettingsPath();
           const removed = existsSync(stale) ? removeJsonEntry(stale, "mcpServers", SERVER_KEY) : false;
           return {
             label: "MCP server in ~/.claude.json",
@@ -368,9 +332,8 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         run: () => {
           const secret = installSecret(loadCache());
           if (!secret) throw new Error("this machine is not linked; run `zeromind link` first");
-          const path = expand("~/.claude/settings.json");
+          const path = claudeSettingsPath();
           const status = writeClaudeEnv(secret, path);
-          restrictToOwner(path);
           return { label: `${SECRET_ENV} in ~/.claude/settings.json`, status, path, kind: "config" };
         },
       },
@@ -432,7 +395,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
               ? expand("~/.cursor/rules/zeromind.mdc")
               : join(ctx.cwd, ".cursor/rules/zeromind.mdc");
           writeOwnedFile(rulePath, cursorMdc(MANUAL), ctx.force);
-          const mcpPath = expand("~/.cursor/mcp.json");
+          const mcpPath = harnessConfig.cursor();
           // Cursor's HTTP form is the bare `url` + `headers` pair.
           const status = editJsonEntry(
             mcpPath,
@@ -494,29 +457,9 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         // browser. Belt-and-suspenders — Codex reads BOTH plugin
         // manifests AND config.toml entries.
         label: "Manual fallback: MCP server in ~/.codex/config.toml",
-        run: (ctx) => {
+        run: () => {
           const s = literalServer("codex");
-          const path = expand("~/.codex/config.toml");
-          if (ctx.shell && isOnPath("codex") && codexAddCarriesHeaders()) {
-            const r = tryShell("codex", [
-              "mcp",
-              "add",
-              SERVER_KEY,
-              "--url",
-              s.url,
-              ...Object.entries(s.headers).flatMap(([k, v]) => ["--header", `${k}: ${v}`]),
-            ]);
-            if (r.ok) {
-              restrictToOwner(path);
-              return {
-                label: "Manual fallback: `codex mcp add zeromind --url`",
-                status: "updated",
-                path,
-                kind: "config",
-                note: "Registered through the Codex CLI, which writes this file.",
-              };
-            }
-          }
+          const path = harnessConfig.codex();
           const headers = Object.entries(s.headers)
             .map(([k, v]) => `"${k}" = "${v}"`)
             .join(", ");
@@ -588,7 +531,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         // version of Gemini CLI.
         label: "Manual fallback: MCP server in ~/.gemini/settings.json",
         run: () => {
-          const path = expand("~/.gemini/settings.json");
+          const path = harnessConfig.gemini();
           // Gemini CLI names a streamable-HTTP server's address `httpUrl`.
           const s = literalServer("gemini-cli");
           const status = editJsonEntry(path, "mcpServers", SERVER_KEY, {
@@ -634,7 +577,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         "MCP server in opencode.jsonc",
         (ctx) =>
           ctx.scope === "global"
-            ? expand("~/.config/opencode/opencode.jsonc")
+            ? harnessConfig.opencode()
             : join(ctx.cwd, "opencode.jsonc"),
         ["mcp"],
         // OpenCode calls an HTTP server `remote`.
@@ -660,11 +603,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
       ),
       editJsonMcpServerStep(
         "MCP server in Cline's cline_mcp_settings.json",
-        () =>
-          join(
-            vscodeUserDir(),
-            "globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json",
-          ),
+        harnessConfig.cline,
         () => {
           const s = literalServer("cline");
           return {
@@ -705,7 +644,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
       {
         label: "MCP server in ~/.continue/config.yaml",
         run: async () => {
-          const path = expand("~/.continue/config.yaml");
+          const path = harnessConfig.continue();
           // Continue's HTTP transport is `streamable-http`, and headers
           // ride in `requestOptions`.
           const s = literalServer("continue");
@@ -736,7 +675,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
       ),
       editJsonMcpServerStep(
         "MCP server in ~/.codeium/windsurf/mcp_config.json",
-        () => expand("~/.codeium/windsurf/mcp_config.json"),
+        harnessConfig.windsurf,
         // Windsurf names a remote server's address `serverUrl`.
         () => {
           const s = literalServer("windsurf");
@@ -795,7 +734,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         // dev-extensions path isn't where this Zed install looks.
         label: "Manual fallback: MCP server in ~/.config/zed/settings.json",
         run: async () => {
-          const path = expand("~/.config/zed/settings.json");
+          const path = harnessConfig.zed();
           const status = await editJsoncEntry(
             path,
             ["context_servers"],
@@ -923,7 +862,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
       {
         label: "MCP server in VS Code user settings.json",
         run: async () => {
-          const path = join(vscodeUserDir(), "settings.json");
+          const path = harnessConfig.copilot();
           const status = await editJsoncEntry(
             path,
             ["github.copilot.advanced", "mcp", "servers"],
@@ -955,7 +894,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         // plus the `goose://extension?...` deeplink format. Try both.
         label: "Extension entry in ~/.config/goose/config.yaml",
         run: async () => {
-          const path = expand("~/.config/goose/config.yaml");
+          const path = harnessConfig.goose();
           // Goose names a remote extension's address `uri`, under the
           // `streamable_http` type.
           const s = literalServer("goose");
@@ -1048,7 +987,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
       ),
       editJsonMcpServerStep(
         "MCP server in ~/.config/amp/settings.json",
-        () => expand("~/.config/amp/settings.json"),
+        harnessConfig.amp,
         () => urlHeaders(literalServer("amp")),
         "amp.mcpServers",
       ),
@@ -1079,7 +1018,7 @@ const HARNESSES: Record<Harness, HarnessSpec> = {
         // that an earlier build corrupted into the list shape.
         label: "MCP server in ~/.hermes/config.yaml",
         run: async () => {
-          const path = expand("~/.hermes/config.yaml");
+          const path = harnessConfig.hermes();
           const s = literalServer("hermes");
           const status = await upsertYamlMapEntry(path, "mcp_servers", SERVER_KEY, {
             type: "streamable_http",
@@ -1212,10 +1151,9 @@ zeromind install --list
 Native end-to-end install per harness. The command runs every step that
 harness needs — the remote \`/mcp\` server into the harness's own config,
 agent instructions into the harness's discovery path, plus any auxiliary
-setup. This machine is linked first if it isn't already. Where the
-harness has a CLI subcommand that can carry the server's headers
-(\`codex mcp add --url\`, \`openclaw skills install\`) we shell out to it;
-otherwise we edit the config file directly. Steps that require a harness
+setup. This machine is linked first if it isn't already. The server entry
+is written into the config file directly, since it holds this machine's
+secret and a command line is readable by others. Steps that require a harness
 UI, or a harness whose MCP entry point is unconfirmed (openClaw, Aider),
 are printed as manual instructions at the end.
 
@@ -1269,10 +1207,7 @@ export const runInstallCli = async (argv: string[]): Promise<void> => {
   // so the link comes first when there isn't one yet.
   if (!installSecret(loadCache())) {
     const { linkMachine } = await import("./cli-link.js");
-    await linkMachine({
-      out: (line) => process.stdout.write(line + "\n"),
-      wait: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
-    });
+    await linkMachine({ out: (line) => process.stdout.write(line + "\n") });
   }
   const report = await installHarness({ harness, scope, cwd, force });
   process.stdout.write(
@@ -1302,9 +1237,4 @@ export const runInstallCli = async (argv: string[]): Promise<void> => {
     );
     process.exitCode = 1;
   }
-};
-
-export const blockMarkers = {
-  begin: BLOCK_BEGIN,
-  end: BLOCK_END,
 };
