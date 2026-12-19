@@ -59,6 +59,16 @@ class HttpStatusError extends Error {
   }
 }
 
+/** Tools that choose or release the engine themselves, so a call of one names no pinned engine. */
+const CHOOSING_TOOLS = new Set([
+  "session.connect",
+  "world.connect",
+  "world.disconnect",
+  "world.launch",
+  "world.open",
+  "session.list",
+]);
+
 export class McpHttpClient {
   private sessionId?: string;
   private initialized = false;
@@ -73,9 +83,15 @@ export class McpHttpClient {
     private readonly bearer: string,
     private readonly harness = "zeromind-cli",
     private readonly conversation?: string,
+    /**
+     * The engine every call but one of {@link CHOOSING_TOOLS} names
+     * (`X-ZM-Engine-Session`): the service runs the call there or refuses it
+     * naming the engine.
+     */
+    private readonly engineSession?: string,
   ) {}
 
-  private headers(): Record<string, string> {
+  private headers(tool?: string): Record<string, string> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
@@ -84,14 +100,16 @@ export class McpHttpClient {
       "MCP-Protocol-Version": PROTOCOL_VERSION,
     };
     if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+    if (this.engineSession && !(tool && CHOOSING_TOOLS.has(tool)))
+      headers["X-ZM-Engine-Session"] = this.engineSession;
     return headers;
   }
 
-  private async post(body: unknown): Promise<Response> {
+  private async post(body: unknown, tool?: string): Promise<Response> {
     const res = await reach(this.url, () =>
       fetch(this.url, {
         method: "POST",
-        headers: this.headers(),
+        headers: this.headers(tool),
         body: JSON.stringify(body),
         dispatcher: this.agent,
       }),
@@ -114,14 +132,14 @@ export class McpHttpClient {
    * open a transport session only when the server asks for one (a 400 or 404 before any session
    * exists). A request refused that way ran nothing, so sending it again is safe.
    */
-  private async request(body: unknown): Promise<Response> {
+  private async request(body: unknown, tool?: string): Promise<Response> {
     try {
-      return await this.post(body);
+      return await this.post(body, tool);
     } catch (error) {
       const status = (error as { status?: number }).status;
       if (this.initialized || (status !== 400 && status !== 404)) throw error;
       await this.initialize();
-      return await this.post(body);
+      return await this.post(body, tool);
     }
   }
 
@@ -158,16 +176,19 @@ export class McpHttpClient {
   /** Call one tool. A refusal comes back as `isError` with the server's text. */
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
     const id = this.nextId++;
-    const res = await this.request({
-      jsonrpc: "2.0",
-      id,
-      method: "tools/call",
-      params: {
-        name,
-        arguments: args,
-        ...(this.conversation ? { _meta: { threadId: this.conversation } } : {}),
+    const res = await this.request(
+      {
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: {
+          name,
+          arguments: args,
+          ...(this.conversation ? { _meta: { threadId: this.conversation } } : {}),
+        },
       },
-    });
+      name,
+    );
     const message = await readMessage(res, id);
     if (message.error) return { text: message.error.message, isError: true };
     const text = (message.result?.content ?? [])

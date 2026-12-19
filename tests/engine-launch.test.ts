@@ -158,3 +158,47 @@ it("refuses ambiguous engines instead of selecting a branch or claiming another 
     openEngine(client, { world, session: session.session_id, native: true }),
   ).rejects.toThrow("engine kind");
 });
+
+it("passes a scenario to a player launch and refuses one outside play", async () => {
+  const { playerLaunchUrl, lastScenarioReport } = await import("../src/engine-launch.js");
+  const args = nativeLaunchArgs(
+    { world, play: true, headless: true, scenario: "ride", scenarioSeconds: 20, scenarioFrameRate: 30 },
+    "zero://launch?world=x",
+  );
+  expect(args).toEqual(
+    expect.arrayContaining(["--scenario", "ride", "--scenario-seconds", "20", "--scenario-frame-rate", "30"]),
+  );
+  expect(() => nativeLaunchArgs({ world, scenario: "ride" }, "zero://launch")).toThrow("--play");
+  expect(() => nativeLaunchArgs({ world, play: true, report: "r.json" }, "zero://launch")).toThrow(
+    "--scenario",
+  );
+  const url = new URL(playerLaunchUrl("zero://launch?world=x&mode=editor&handoff=lt_1"));
+  expect(url.searchParams.get("mode")).toBe("ref");
+  expect(url.searchParams.get("handoff")).toBe("lt_1");
+
+  const secret = "s3cret";
+  const lines = [
+    `ZERO_SCENARIO_REPORT forged {"world":"${world}","scenario":"ride","outcome":"done"}`,
+    `ZERO_SCENARIO_REPORT ${secret} {"world":"${world}","scenario":"ride","outcome":"done","report":{"frames":600}}`,
+  ];
+  expect(lastScenarioReport(lines, secret, world)?.report).toEqual({ frames: 600 });
+  expect(lastScenarioReport(lines.slice(0, 1), secret, world)).toBeUndefined();
+});
+
+it("launches a player without taking the engine the conversation drives", async () => {
+  const operations: string[] = [];
+  const client = {
+    callTool: async (name: string) => {
+      operations.push(name);
+      if (name === "world.list") return answer({ worlds: [{ guid: world, name: "Project" }] });
+      if (name === "session.list") return answer({ sessions: [session], pinned: session.session_id });
+      if (name === "world.launch") return { text: "launch refused by fixture", isError: true };
+      throw new Error(`Unexpected ${name}`);
+    },
+  };
+  await expect(openEngine(client, { world, play: true, bin: process.execPath })).rejects.toThrow(
+    "launch refused by fixture",
+  );
+  expect(operations).not.toContain("world.disconnect");
+  expect(operations).not.toContain("session.connect");
+});

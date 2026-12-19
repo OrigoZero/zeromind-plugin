@@ -8,6 +8,7 @@ import { streamShell } from "./shell-stream.js";
 import { shellInvocation } from "./shell-invocation.js";
 import { watchStdin, type StdinWatch } from "./stdin-prefetch.js";
 import { executeAndWait } from "./engine-execution.js";
+import { contextPin, lostPinMessage, pinContext, pinFromAnswer, unpinContext } from "./cli-pin.js";
 import { FIRST_RUN_HELP } from "./cli-first-run.js";
 import { EXPORT_HELP } from "./cli-export.js";
 import { SHOW_HELP } from "./cli-show.js";
@@ -59,6 +60,12 @@ zero --context <agent> open <world> [--branch <branch>] [--native|--browser]
   --headless [--software-rendering]       start an offscreen native engine, optionally on CPU
   --width <pixels> --height <pixels>      headless framebuffer size
   --idle-minutes <minutes>               stop a headless engine after this long with no call (default 60, 0 never)
+zero --context <agent> open <world> --play --headless [--scenario <name>]
+                                        start the world as a player runs it (runtime profile, in play)
+  --scenario <name>                      replay a scenario once the world is up and print its report
+  --scenario-seconds <s> --scenario-frame-rate <fps>   how long it runs and the step it runs at
+  --report <file>                        write the report to this file instead of printing it
+  --keep                                 leave the player running after the report
 zero open <folder> | "<game>"            start the engine of a game zero new made on this computer again
 zero engines                             list the engines that run on this computer, and the local ones that stopped
 zero close                               stop the engine that runs on this computer (several running:
@@ -205,6 +212,8 @@ export async function closeEngines(
         : "No engine this CLI launched is running.",
     );
   for (const engine of chosen) await closeEngine(engine);
+  // The engine this context drove is gone, so it names none until one is opened.
+  if (conversation) unpinContext(conversation);
   closed.push(...chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })));
   return closed;
 }
@@ -372,7 +381,13 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
         if (opened.next) log(opened.next);
         return;
       }
-      if (args.includes("--play") || args.includes("--dry-run")) {
+      // A play the CLI launches and follows itself: headless, on a named
+      // executable, or running a scenario. Any other play is opened through
+      // the machine's zero:// handler or a browser tab.
+      const managedPlay =
+        args.includes("--play") &&
+        ["--headless", "--scenario", "--bin"].some((flag) => args.includes(flag));
+      if (!managedPlay && (args.includes("--play") || args.includes("--dry-run"))) {
         await runOpenCli(args);
         return;
       }
@@ -388,6 +403,10 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
             "--width",
             "--height",
             "--idle-minutes",
+            "--scenario",
+            "--scenario-seconds",
+            "--scenario-frame-rate",
+            "--report",
           ].includes(argument)
         ) {
           const value = required(args, ++i, argument);
@@ -397,6 +416,15 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
           if (argument === "--bin") open.bin = value;
           if (argument === "--width") open.width = Number(value);
           if (argument === "--height") open.height = Number(value);
+          if (argument === "--scenario") open.scenario = value;
+          if (argument === "--report") open.report = value;
+          if (argument === "--scenario-seconds" || argument === "--scenario-frame-rate") {
+            const amount = Number(value);
+            if (!Number.isFinite(amount) || amount <= 0)
+              throw new Error(`${argument} takes a positive number`);
+            if (argument === "--scenario-seconds") open.scenarioSeconds = amount;
+            else open.scenarioFrameRate = amount;
+          }
           if (argument === "--idle-minutes") {
             const minutes = Number(value);
             if (!Number.isInteger(minutes) || minutes < 0)
@@ -406,7 +434,9 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
         } else if (argument === "--native") open.native = true;
         else if (argument === "--edit") {
           /* Editor mode is the managed launch default. */
-        } else if (argument === "--headless") open.headless = true;
+        } else if (argument === "--play") open.play = true;
+        else if (argument === "--keep") open.keep = true;
+        else if (argument === "--headless") open.headless = true;
         else if (argument === "--software-rendering") open.softwareRendering = true;
         else if (argument === "--browser") open.browser = true;
         else if (argument === "--new") open.newSession = true;
@@ -415,7 +445,7 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       }
       if (!open.world) throw new Error("open requires a world name or guid");
       const reference = parseWorldReference(open.world);
-      if (reference.mode === "play" && !args.includes("--edit")) {
+      if (reference.mode === "play" && !args.includes("--edit") && !managedPlay) {
         await runOpenCli(args);
         return;
       }
@@ -472,8 +502,28 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     endpoint,
     context ?? (command === "whoami" ? "identity" : undefined),
   );
-  const client = new McpHttpClient(endpoint, await cliBearer(), "zero-cli", conversation);
+  // A command that runs in the engine names the engine the context is pinned
+  // to, so the service runs it there or refuses it naming that engine.
+  const names = command === "tools" || command === "bash" || command === "call";
+  const pin = names ? contextPin(conversation) : undefined;
+  const client = new McpHttpClient(
+    endpoint,
+    await cliBearer(),
+    "zero-cli",
+    conversation,
+    pin?.session,
+  );
+  const contextName = context ?? process.env.ZERO_CONTEXT ?? process.env.CODEX_THREAD_ID;
   try {
+    await runOnClient();
+  } catch (error) {
+    const failure = (error as Error).message;
+    throw new Error((pin && lostPinMessage(contextName, pin, failure)) || failure);
+  } finally {
+    await client.close();
+  }
+
+  async function runOnClient(): Promise<void> {
     // The first call names its conversation in `_meta`; no `initialize` round trip is sent.
     if (interactive) {
       const { interactiveShell } = await import("./shell-interactive.js");
@@ -487,9 +537,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     }
     if (open) {
       const { openEngine } = await import("./engine-launch.js");
-      process.stdout.write(
-        JSON.stringify(await openEngine(client, { ...open, conversation }), null, 2) + "\n",
-      );
+      const opened = await openEngine(client, { ...open, conversation });
+      // A player is no engine a context drives: the pin stays where it was.
+      const pinned = open.play ? undefined : pinFromAnswer(opened);
+      if (pinned) pinContext(conversation, pinned);
+      process.stdout.write(JSON.stringify(opened, null, 2) + "\n");
       return;
     }
     if (shell !== undefined) {
@@ -526,6 +578,10 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     }
     const result = await client.callTool(tool, input);
     if (result.isError) throw new Error(result.text);
+    if (tool === "session.connect" || tool === "world.connect") {
+      const pinned = pinFromAnswer(data(result));
+      if (pinned) pinContext(conversation, pinned);
+    } else if (tool === "world.disconnect") unpinContext(conversation);
     if (command === "whoami") {
       const profile = data(result) as {
         user?: { id?: string; username?: string; is_agent?: boolean };
@@ -556,7 +612,5 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
         2,
       ) + "\n",
     );
-  } finally {
-    await client.close();
   }
 }

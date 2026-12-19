@@ -207,6 +207,10 @@ export async function newWorld(
       `${(error as Error).message}\nThe world "${created.name ?? options.name}" (${created.guid}) was created; once this is fixed, open it with zero open ${created.guid} --headless`,
     );
   }
+  // The context drives the engine it just opened from here on.
+  const { pinContext, pinFromAnswer } = await import("./cli-pin.js");
+  const pinned = pinFromAnswer(opened);
+  if (pinned) pinContext(conversation, pinned);
   return {
     world: {
       guid: created.guid,
@@ -894,7 +898,10 @@ async function hostedClient(context: string | undefined): Promise<EngineClient> 
       `No engine runs here${stopped.length ? `: ${stopped.map((e) => `the engine "${e.name}" stopped (${e.stopped}); ${reopenCommand(e)} brings it back`).join("; ")}. Or` : ":"} zero new "My Game" starts one on this computer with no sign-in, or zero login works in ZeroMind worlds.`,
     );
   }
-  return new McpHttpClient(endpoint, bearer, "zero-cli", conversation);
+  // The engine the context is pinned to, which every engine call names.
+  const { contextPin } = await import("./cli-pin.js");
+  const pin = contextPin(conversation)?.session;
+  return new McpHttpClient(endpoint, bearer, "zero-cli", conversation, pin);
 }
 
 /**

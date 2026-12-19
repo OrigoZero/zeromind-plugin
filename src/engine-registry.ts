@@ -12,6 +12,8 @@ export type LaunchedEngine = {
   world: string;
   branch?: string;
   headless: boolean;
+  /** `runtime` for a player (`zero open --play`); an editor otherwise. */
+  profile?: "runtime";
   /** The conversation (`--context`) whose `zero open` launched it. */
   conversation?: string;
   /** The engine session the hosted connection reaches it by, once it is ready. */
