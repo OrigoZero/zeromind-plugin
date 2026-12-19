@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { startMockServer, type MockServerHandle } from "../tools/mock-zeromind/index.js";
-import { withTmpConfigDir } from "./helpers/tmp-config.js";
-import { ensureRegistered } from "../src/install.js";
-import { startDeviceCode, pollLinkStatus, unlink } from "../src/link.js";
-import { loadCache, updateCache } from "../src/config.js";
+import { updateCache, withTmpConfigDir } from "./helpers/tmp-config.js";
+import { ensureRegistered, unlink } from "../src/sign-in.js";
+import { loadCache } from "../src/config.js";
 
 describe("link", () => {
   let server: MockServerHandle;
@@ -25,28 +24,8 @@ describe("link", () => {
     tmp.cleanup();
   });
 
-  it("startDeviceCode returns user_code + verification_url", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
-    const code = await startDeviceCode(cache);
-    expect(code.user_code).toMatch(/^[A-F0-9]{4}-[A-F0-9]{4}$/);
-    expect(code.verification_url).toBe("http://localhost/link");
-    expect(code.interval).toBeGreaterThan(0);
-  });
-
-  it("pollLinkStatus returns pending then approved", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
-    await startDeviceCode(cache);
-    let status = await pollLinkStatus(cache);
-    expect(status.status).toBe("pending");
-
-    server.forceApprove(cache.install_id!, "usr_test");
-    status = await pollLinkStatus(cache);
-    expect(status.status).toBe("approved");
-    if (status.status === "approved") expect(status.user_id).toBe("usr_test");
-  });
-
   it("unlink severs the link and leaves a cache holding only the install empty", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
+    const cache = await ensureRegistered();
     server.forceApprove(cache.install_id!, "usr_test");
     expect(await unlink(cache)).toBe("revoked");
     // Nothing was in this cache but the install and its own mirror, so the
@@ -56,11 +35,17 @@ describe("link", () => {
   });
 
   it("unlink clears the install fields and keeps the engine's session", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
+    const cache = await ensureRegistered();
     server.forceApprove(cache.install_id!, "usr_test");
     // The engine signed in on this machine: its session and issuer live in
     // the same file and are not this command's to throw away.
-    await updateCache({ session_token: "ses_operator", user_id: "usr_test", issuer: server.url });
+    // 0.9.15 recorded the link's agent as `user_id` even so.
+    await updateCache({
+      session_token: "ses_operator",
+      user_id: "usr_test",
+      issuer: server.url,
+      install_name: "zero-engine",
+    });
 
     expect(await unlink({ ...cache, install_secret: cache.install_secret })).toBe("revoked");
 
@@ -69,7 +54,7 @@ describe("link", () => {
   });
 
   it("a revoke ZeroMind answers 401 still clears the machine", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
+    const cache = await ensureRegistered();
     server.forceApprove(cache.install_id!, "usr_test");
     await updateCache({ session_token: "ses_operator" });
     server.state.unlinkStatus = 401;
@@ -86,13 +71,13 @@ describe("link", () => {
   });
 
   it("a revoke that fails for any other reason leaves the cache untouched", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
+    const cache = await ensureRegistered();
     server.forceApprove(cache.install_id!, "usr_test");
     const before = loadCache();
     server.state.unlinkStatus = 503;
     try {
       await expect(unlink({ ...cache, install_secret: cache.install_secret })).rejects.toThrow(
-        /ZeroMind answered 503; this machine's link is untouched — run `zeromind unlink` again/,
+        /ZeroMind answered 503, so this computer's sign-in is kept as it was\. Run the command again/,
       );
     } finally {
       server.state.unlinkStatus = undefined;
@@ -101,11 +86,11 @@ describe("link", () => {
   });
 
   it("a revoke that cannot be sent at all leaves the cache untouched", async () => {
-    const cache = await ensureRegistered({ installName: "zero-engine" });
+    const cache = await ensureRegistered();
     const before = loadCache();
     process.env.ZEROMIND_ISSUER = "http://127.0.0.1:9";
     await expect(unlink({ ...cache, install_secret: cache.install_secret })).rejects.toThrow(
-      /could not reach ZeroMind .*; this machine's link is untouched/,
+      /Could not revoke this computer's sign-in, which is kept as it was: Could not reach 127\.0\.0\.1:9/,
     );
     expect(loadCache()).toEqual(before);
   });

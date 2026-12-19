@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { dataDir } from "./config.js";
 import type { ToolOutcome } from "./mcp-client.js";
-import { noAnswer, unreachableReason } from "./network.js";
+import { noAnswer, request, unreachableReason } from "./network.js";
 
 /** The folder that holds one folder per local engine. */
 export const localEnginesRoot = () => join(dataDir(), "local-engines");
@@ -521,7 +521,7 @@ export class LocalEngineClient {
     const url = `http://127.0.0.1:${this.engine.port}/engine/mcp`;
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await request(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -569,7 +569,7 @@ export class LocalEngineClient {
    */
   async route(path: string, timeoutMs = 5_000): Promise<{ status: number; text: string } | undefined> {
     try {
-      const response = await fetch(`http://127.0.0.1:${this.engine.port}${path}`, {
+      const response = await request(`http://127.0.0.1:${this.engine.port}${path}`, {
         headers: { authorization: `Bearer ${this.engine.token}`, "x-zero-client": LOCAL_CLIENT_ID },
         signal: AbortSignal.timeout(timeoutMs),
       });

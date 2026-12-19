@@ -3,8 +3,8 @@
     "type": "http",
     "url": "${ZEROMIND_ISSUER:-https://origozero.ai}/mcp",
     "headers": {
-      "Authorization": "Bearer ${ZEROMIND_INSTALL_SECRET}",
       "X-ZM-Harness": "claude-code"
-    }
+    },
+    "headersHelper": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sign-in-headers.mjs\""
   }
 }

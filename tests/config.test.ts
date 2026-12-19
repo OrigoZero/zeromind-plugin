@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, existsSync, statSync, writeFileSync } from "
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachePath, loadCache, updateCache, deleteCache, installSecret } from "../src/config.js";
+import { cachePath, loadCache, installSecret } from "../src/config.js";
+import { updateCache } from "./helpers/tmp-config.js";
 
 describe("config: the engine's session cache", () => {
   beforeEach(() => {
@@ -32,13 +33,6 @@ describe("config: the engine's session cache", () => {
     expect(installSecret({ session_token: "ins_sec_old" })).toBe("ins_sec_old");
     expect(installSecret({ session_token: "ses_x" })).toBeUndefined();
     expect(installSecret({ session_token: "ses_x", install_secret: "ins_sec_n" })).toBe("ins_sec_n");
-  });
-
-  it("deletes the file", async () => {
-    await updateCache({ issuer: "x" });
-    await deleteCache();
-    expect(existsSync(cachePath())).toBe(false);
-    expect(loadCache()).toBeUndefined();
   });
 
   it.skipIf(process.platform === "win32")("writes mode 0600 off Windows", async () => {

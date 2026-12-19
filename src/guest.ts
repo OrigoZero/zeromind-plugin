@@ -10,7 +10,8 @@
 import { createHash } from "node:crypto";
 import { issuer } from "./zeromind-client.js";
 import { readState, saveState } from "./cli-state.js";
-import { noAnswer, describeUnreachable, unreachableReason } from "./network.js";
+import type { RequestInit, Response } from "undici";
+import { noAnswer, request, unreachableReason } from "./network.js";
 import { VERSION } from "./package-version.js";
 
 const FILE = "guest.json";
@@ -63,9 +64,9 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   const url = `${issuer()}${path}`;
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(30_000) });
+    response = await request(url, { ...init, redirect: "error", signal: AbortSignal.timeout(30_000) });
   } catch (error) {
-    if (noAnswer(error)) throw new ZeroMindUnavailable(describeUnreachable(url, error), { cause: error });
+    if (noAnswer(error)) throw new ZeroMindUnavailable((error as Error).message, { cause: error });
     if ((error as Error).name === "TimeoutError")
       throw new ZeroMindUnavailable(`${unreachableReason(url, error).detail}: no answer in 30 s`);
     throw error;

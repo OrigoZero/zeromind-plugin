@@ -1,5 +1,5 @@
+import type { Response } from "undici";
 import { loadCache } from "./config.js";
-
 import { VERSION } from "./package-version.js";
 import { request } from "./network.js";
 export { VERSION } from "./package-version.js";
@@ -47,18 +47,54 @@ const authed = (secret: string) => ({
   ...clientHeaders(),
 });
 
+/** How long one call about an install may take. */
+const INSTALL_CALL_MS = 30_000;
+
+/** A call about an install that ZeroMind refused, or gave no answer in time (`status` undefined). */
+export class InstallCallFailed extends Error {
+  constructor(
+    call: string,
+    readonly status: number | undefined,
+    detail: string,
+  ) {
+    super(`${call} failed: ${status === undefined ? "" : `${status} `}${detail}`);
+  }
+}
+
+/** One call to the routes under `/v1/installs/`, named `call` in what it reports. */
+const installCall = async (
+  call: string,
+  path: string,
+  init: { method?: string; headers: Record<string, string>; body?: string },
+): Promise<Response> => {
+  try {
+    return await request(`${issuer()}/v1/installs/${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(INSTALL_CALL_MS),
+    });
+  } catch (error) {
+    if ((error as Error).name !== "TimeoutError") throw error;
+    throw new InstallCallFailed(call, undefined, `${issuer()} gave no answer in time`);
+  }
+};
+
+const answered = async <T>(call: string, res: Response): Promise<T> => {
+  if (!res.ok) throw new InstallCallFailed(call, res.status, (await res.text()).slice(0, 500));
+  return (await res.json()) as T;
+};
+
 export const registerInstall = async (params: {
   install_name: string;
   public_key: string;
-}): Promise<RegisterResponse> => {
-  const res = await request(`${issuer()}/v1/installs/register`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...clientHeaders() },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) throw new Error(`register failed: ${res.status} ${await res.text()}`);
-  return (await res.json()) as RegisterResponse;
-};
+}): Promise<RegisterResponse> =>
+  answered(
+    "register",
+    await installCall("register", "register", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...clientHeaders() },
+      body: JSON.stringify(params),
+    }),
+  );
 
 export const createLinkCode = async (
   cfg: {
@@ -66,29 +102,28 @@ export const createLinkCode = async (
     install_secret: string;
   },
   suggestedUsername?: string,
-): Promise<LinkCodeResponse> => {
-  // The agent may suggest its own handle; it rides along on the link code so
-  // the /link page pre-fills the agent-name field with it.
-  const body = suggestedUsername ? JSON.stringify({ suggested_username: suggestedUsername }) : "{}";
-  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/link-codes`, {
-    method: "POST",
-    headers: { ...authed(cfg.install_secret), "content-type": "application/json" },
-    body,
-  });
-  if (!res.ok) throw new Error(`link-codes failed: ${res.status} ${await res.text()}`);
-  return (await res.json()) as LinkCodeResponse;
-};
+): Promise<LinkCodeResponse> =>
+  answered(
+    "link-codes",
+    await installCall("link-codes", `${cfg.install_id}/link-codes`, {
+      method: "POST",
+      headers: { ...authed(cfg.install_secret), "content-type": "application/json" },
+      // The agent may suggest its own handle; it rides along on the link code so
+      // the /link page pre-fills the agent-name field with it.
+      body: JSON.stringify(suggestedUsername ? { suggested_username: suggestedUsername } : {}),
+    }),
+  );
 
 export const getLinkStatus = async (cfg: {
   install_id: string;
   install_secret: string;
-}): Promise<LinkStatusResponse> => {
-  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/link-status`, {
-    headers: authed(cfg.install_secret),
-  });
-  if (!res.ok) throw new Error(`link-status failed: ${res.status} ${await res.text()}`);
-  return (await res.json()) as LinkStatusResponse;
-};
+}): Promise<LinkStatusResponse> =>
+  answered(
+    "link-status",
+    await installCall("link-status", `${cfg.install_id}/link-status`, {
+      headers: authed(cfg.install_secret),
+    }),
+  );
 
 /** Revoke this install upstream, answering with the status ZeroMind gave:
  *  the caller decides what "the install is already gone" means. Throws only
@@ -96,13 +131,13 @@ export const getLinkStatus = async (cfg: {
 export const postUnlink = async (cfg: {
   install_id: string;
   install_secret: string;
-}): Promise<number> => {
-  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/unlink`, {
-    method: "POST",
-    headers: authed(cfg.install_secret),
-  });
-  return res.status;
-};
+}): Promise<number> =>
+  (
+    await installCall("unlink", `${cfg.install_id}/unlink`, {
+      method: "POST",
+      headers: authed(cfg.install_secret),
+    })
+  ).status;
 
 // ── Generic ZeroMind REST helpers ──────────────────────────────────────────
 // The ZeroMind content surface (discovery + social) spans ~30 endpoints. Rather

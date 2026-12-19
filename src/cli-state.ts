@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, linkSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { cacheDir } from "./config.js";
+import { writeAtomicOwnerOnly } from "./replacement-lock.js";
 
 export const statePath = (name: string): string => join(cacheDir(), name);
 
@@ -14,56 +15,8 @@ export function readState<T>(name: string): T | undefined {
   }
 }
 
-export function saveState(name: string, value: unknown): void {
-  mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
-  const temporary = statePath(`${name}.${randomUUID()}.tmp`);
-  try {
-    writeFileSync(temporary, JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" });
-    renameSync(temporary, statePath(name));
-  } catch (error) {
-    try {
-      unlinkSync(temporary);
-    } catch {
-      /* The original write error names the failure. */
-    }
-    throw error;
-  }
-}
-
-/** Serialize credential rotation across CLI processes. */
-export async function credentialLock<T>(work: () => Promise<T>): Promise<T> {
-  // Loaded here: a command that never rotates credentials does not pay for the module.
-  const { lock } = await import("proper-lockfile");
-  mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
-  const started = Date.now();
-  let release: () => Promise<void>;
-  let announced = false;
-  for (;;) {
-    try {
-      release = await lock(statePath("cli-credentials"), {
-        realpath: false,
-        stale: 30_000,
-        update: 10_000,
-        retries: 0,
-      });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ELOCKED") throw error;
-      if (Date.now() - started > 30_000)
-        throw new Error("Another CLI authentication operation is active; retry when it finishes.");
-      if (!announced && Date.now() - started > 2000) {
-        process.stderr.write("Waiting for another Zero CLI authentication operation...\n");
-        announced = true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-  try {
-    return await work();
-  } finally {
-    await release();
-  }
-}
+export const saveState = (name: string, value: unknown): void =>
+  writeAtomicOwnerOnly(statePath(name), JSON.stringify(value) + "\n");
 
 /**
  * The context a command uses when none is named: the signed-in agent's own
@@ -82,25 +35,38 @@ export function defaultContext(): string {
 export async function conversationId(endpoint: string, context?: string): Promise<string> {
   const name =
     context ?? process.env.ZERO_CONTEXT ?? process.env.CODEX_THREAD_ID ?? defaultContext();
-  const path = statePath("cli-identity.json");
-  const derive = (identity: { id: string }) =>
+  const derive = (identity: string) =>
     `zero-cli:${createHash("sha256")
-      .update(JSON.stringify([identity.id, endpoint, name]))
+      .update(JSON.stringify([identity, endpoint, name]))
       .digest("hex")}`;
-  // The identity file is written once and never changed, so an installation that has one needs no lock.
+  const held = installationId();
+  if (held) return derive(held);
+  // The identity file is written once, whole, by whichever process is first;
+  // the others take the one it wrote.
+  const path = statePath(IDENTITY_FILE);
+  const mine = `${IDENTITY_FILE}.${randomUUID()}`;
+  saveState(mine, { id: randomUUID() });
   try {
-    const existing = JSON.parse(readFileSync(path, "utf8")) as { id?: unknown };
-    if (typeof existing.id === "string" && existing.id) return derive({ id: existing.id });
+    linkSync(statePath(mine), path);
   } catch {
-    /* Absent, or being written by another process: the locked path below decides. */
+    // Another process was first, or this file system has no hard links.
+    if (!installationId()) copyFileSync(statePath(mine), path);
+  } finally {
+    unlinkSync(statePath(mine));
   }
-  return credentialLock(async () => {
-    mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
-    try {
-      writeFileSync(path, JSON.stringify({ id: randomUUID() }), { flag: "wx", mode: 0o600 });
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    }
-    return derive(JSON.parse(readFileSync(path, "utf8")) as { id: string });
-  });
+  const id = installationId();
+  if (!id) throw new Error(`${path} holds no identity; remove it and run the command again`);
+  return derive(id);
+}
+
+const IDENTITY_FILE = "cli-identity.json";
+
+/** This installation's identity, once a process wrote one. */
+function installationId(): string | undefined {
+  try {
+    const { id } = JSON.parse(readFileSync(statePath(IDENTITY_FILE), "utf8")) as { id?: unknown };
+    return typeof id === "string" && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }

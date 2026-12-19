@@ -67,6 +67,8 @@ export class MockState {
   approveAfterPolls?: number;
   /** POST /v1/issues submissions, recorded for test assertions. */
   issues: IssueSubmission[] = [];
+  /** Seconds a device code asks its client to wait between polls. */
+  pollInterval = 5;
   /** Device codes asked for, so a test can assert none was. */
   linkCodeRequests = 0;
   /** GET /v1/me requests answered, so a test can assert a command made none. */
@@ -265,7 +267,7 @@ export const buildServer = (state: MockState): Server =>
           user_code: userCode,
           verification_url: "http://localhost/link",
           expires_in: 600,
-          interval: 5,
+          interval: state.pollInterval,
         });
       }
 

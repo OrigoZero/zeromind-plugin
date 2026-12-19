@@ -43,4 +43,4 @@ Restart OpenCode. If this machine has never been linked, the install runs `zerom
 
 ## Troubleshooting
 
-**"status failed" / 401** → this machine is not linked, or its config holds a stale secret. Run `npx @origozero/zeromind link`, then re-run `npx @origozero/zeromind install <harness>` to rewrite the entry. Node.js is needed to run those two commands; the server itself is reached over HTTPS, not spawned locally.
+**"status failed" / 401** → this machine is not linked, or its config holds a stale secret. Run `npx @origozero/zeromind link`: it links the machine when it is not, and puts the current secret into the entry when that holds an earlier one. Node.js is needed to run it; the server itself is reached over HTTPS, not spawned locally.

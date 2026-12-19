@@ -13,7 +13,7 @@ import {
 import { platform, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { installHarness, listHarnesses, type Harness } from "../src/cli-install.js";
-import { updateCache } from "../src/config.js";
+import { updateCache } from "./helpers/tmp-config.js";
 
 const newTmp = (): string => mkdtempSync(join(tmpdir(), "zm-install-"));
 
@@ -328,66 +328,50 @@ describe("cli-install: per-harness full native install", () => {
     expect(body).toMatch(/- run tests/);
   });
 
-  it("shell: false never runs the harness's own CLI, even when it is first on PATH", async () => {
-    // A child process resolves its own home directory, so a step that shells
-    // out writes where useHome() has no say — a Codex that grows `--header`
-    // would otherwise put a test's bearer in the developer's real
-    // ~/.codex/config.toml. `shell: false` is what keeps a run off that path.
-    //
-    // The fake `codex` is a copy of this very node binary, so it is genuinely
+  /** Run `install` with a fake `program` first on PATH; answers whether anything spawned it. */
+  const spawned = async (program: string, install: () => Promise<unknown>): Promise<boolean> => {
+    // The fake is a copy of this very node binary, so it is genuinely
     // spawnable on every platform (a .cmd/.sh stand-in is not: execFileSync
     // refuses both without a shell). NODE_OPTIONS is inherited by children, so
-    // ANY spawn of it — the `--help` probe included — leaves the marker.
-    const cwd = newTmp();
-    useHome(cwd);
+    // ANY spawn of it leaves the marker.
     const binDir = newTmp();
     const marker = join(binDir, "spawned");
     const hook = join(binDir, "hook.cjs");
     writeFileSync(hook, `require("fs").writeFileSync(${JSON.stringify(marker)}, "1");\n`);
-    copyFileSync(process.execPath, join(binDir, platform() === "win32" ? "codex.exe" : "codex"));
+    copyFileSync(process.execPath, join(binDir, platform() === "win32" ? `${program}.exe` : program));
     const path0 = process.env.PATH;
     const nodeOptions0 = process.env.NODE_OPTIONS;
     process.env.PATH = binDir + delimiter + (path0 ?? "");
     process.env.NODE_OPTIONS = `--require ${JSON.stringify(hook)}`;
     try {
-      const r = await installHarness({ harness: "codex", scope: "global", cwd, shell: false });
-      expect(existsSync(marker), "the install spawned a harness CLI").toBe(false);
-      const toml = r.steps.find((s) => s.label.includes("config.toml"))!;
-      expect(toml.path).toBe(join(cwd, ".codex/config.toml"));
-      const body = readFileSync(toml.path!, "utf8");
-      expect(body).toMatch(/url = "https:\/\/origozero\.ai\/mcp"/);
-      expect(body).toMatch(/"Authorization" = "Bearer ins_sec_test"/);
+      await install();
     } finally {
       process.env.PATH = path0;
       if (nodeOptions0 === undefined) delete process.env.NODE_OPTIONS;
       else process.env.NODE_OPTIONS = nodeOptions0;
     }
+    return existsSync(marker);
+  };
+
+  it("Codex install writes the secret into the file itself, never onto a command line", async () => {
+    const cwd = newTmp();
+    useHome(cwd);
+    expect(
+      await spawned("codex", () => installHarness({ harness: "codex", scope: "global", cwd })),
+    ).toBe(false);
+    const path = join(cwd, ".codex/config.toml");
+    expect(readFileSync(path, "utf8")).toMatch(/"Authorization" = "Bearer ins_sec_test"/);
+    if (platform() !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it("shell: true does reach that CLI — the gate above is a gate", async () => {
-    // The inverse of the case above: with the same fake first on PATH and the
-    // shell allowed, the `codex mcp add --help` probe spawns it. (The probe
-    // finds no --header in a node binary's output, so the step still writes
-    // the file — what is asserted here is that the child ran at all.)
-    const cwd = newTmp();
-    useHome(cwd);
-    const binDir = newTmp();
-    const marker = join(binDir, "spawned");
-    const hook = join(binDir, "hook.cjs");
-    writeFileSync(hook, `require("fs").writeFileSync(${JSON.stringify(marker)}, "1");\n`);
-    copyFileSync(process.execPath, join(binDir, platform() === "win32" ? "codex.exe" : "codex"));
-    const path0 = process.env.PATH;
-    const nodeOptions0 = process.env.NODE_OPTIONS;
-    process.env.PATH = binDir + delimiter + (path0 ?? "");
-    process.env.NODE_OPTIONS = `--require ${JSON.stringify(hook)}`;
-    try {
-      await installHarness({ harness: "codex", scope: "global", cwd, shell: true });
-      expect(existsSync(marker), "the shell path never reached the CLI").toBe(true);
-    } finally {
-      process.env.PATH = path0;
-      if (nodeOptions0 === undefined) delete process.env.NODE_OPTIONS;
-      else process.env.NODE_OPTIONS = nodeOptions0;
-    }
+  it("shell: false keeps an install off the harness's own CLI, which it runs otherwise", async () => {
+    const run = (shell: boolean) => {
+      const cwd = newTmp();
+      useHome(cwd);
+      return spawned("openclaw", () => installHarness({ harness: "openclaw", cwd, shell }));
+    };
+    expect(await run(false)).toBe(false);
+    expect(await run(true)).toBe(true);
   });
 
   it("Gemini install merges MCP server JSON without nuking other entries", async () => {

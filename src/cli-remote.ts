@@ -353,7 +353,6 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   if (command === "logout") {
     if (args.length) throw new Error("Usage: zero logout");
     await logoutAgent();
-    process.stderr.write("CLI authorization revoked.\n");
     return;
   }
   let tool: string | undefined;
