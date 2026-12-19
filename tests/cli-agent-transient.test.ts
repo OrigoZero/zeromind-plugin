@@ -77,7 +77,9 @@ it("reports a request that gets no answer in time as a retryable service error",
   const stub = await serve(["hang"]);
   const message = await verifyAgent("secret", stub.url, {
     attempts: 2,
-    timeoutMs: 50,
+    // Long enough for a busy machine to bring each request to the stub before
+    // the client gives up on it: the stub counts the requests it has read.
+    timeoutMs: 1000,
     wait: noWait,
   }).catch((error: Error) => error.message);
   expect(message).toContain("no answer in time");
