@@ -60,7 +60,7 @@ describe("link", () => {
     server.forceApprove(cache.install_id!, "usr_test");
     // The engine signed in on this machine: its session and issuer live in
     // the same file and are not this command's to throw away.
-    updateCache({ session_token: "ses_operator", user_id: "usr_test", issuer: server.url });
+    await updateCache({ session_token: "ses_operator", user_id: "usr_test", issuer: server.url });
 
     expect(await unlink({ ...cache, install_secret: cache.install_secret })).toBe("revoked");
 
@@ -71,7 +71,7 @@ describe("link", () => {
   it("a revoke ZeroMind answers 401 still clears the machine", async () => {
     const cache = await ensureRegistered({ installName: "zero-engine" });
     server.forceApprove(cache.install_id!, "usr_test");
-    updateCache({ session_token: "ses_operator" });
+    await updateCache({ session_token: "ses_operator" });
     server.state.unlinkStatus = 401;
     try {
       // 401 means ZeroMind holds no such install — the machine must not be

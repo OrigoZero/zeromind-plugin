@@ -13,9 +13,29 @@ const run = async (): Promise<void> => {
     process.stdout.write(VERSION + "\n");
     return;
   }
+  // The skill is text in the package: printing it touches no data folder.
+  if (command === "agent") {
+    const { runAgentCli } = await import("./agent-skill.js");
+    runAgentCli(argv.slice(1), (text) => process.stdout.write(text));
+    return;
+  }
+  // A home folder held in memory keeps neither the engine nor the games: they go to a disk.
+  const { useDurableDataRoot } = await import("./durable-dirs.js");
+  const { cacheDir, defaultDataDir } = await import("./config.js");
+  useDurableDataRoot(defaultDataDir(), cacheDir(), (line) => process.stderr.write(line + "\n"));
   if (command === "engine") {
     const { runEngineCli } = await import("./engine-install.js");
     await runEngineCli(argv.slice(1));
+    return;
+  }
+  if (command === "update") {
+    const { runUpdateCli } = await import("./engine-install.js");
+    await runUpdateCli(argv.slice(1));
+    return;
+  }
+  if (command === "doctor") {
+    const { runDoctorCli } = await import("./cli-doctor.js");
+    await runDoctorCli(argv.slice(1));
     return;
   }
   if (command === "bash-env") {
@@ -29,6 +49,7 @@ const run = async (): Promise<void> => {
       "--help",
       "-h",
       "--context",
+      "--engine",
       "login",
       "whoami",
       "logout",
@@ -41,6 +62,19 @@ const run = async (): Promise<void> => {
       "open",
       "engines",
       "close",
+      "new",
+      "run",
+      "capture",
+      "publish",
+      "export",
+      "guide",
+      "play",
+      "edit",
+      "input",
+      "record",
+      "logs",
+      "status",
+      "mcp",
     ].includes(command)
   ) {
     const { runRemoteCli } = await import("./cli-remote.js");
@@ -57,7 +91,12 @@ const run = async (): Promise<void> => {
     await runUploadCli(argv.slice(1));
     return;
   }
-  if (["link", "status", "unlink"].includes(command)) {
+  if (command === "preview") {
+    const { runPreviewCli } = await import("./cli-preview.js");
+    await runPreviewCli(argv.slice(1));
+    return;
+  }
+  if (["link", "unlink"].includes(command)) {
     const { runLinkCli } = await import("./cli-link.js");
     await runLinkCli(argv);
     return;

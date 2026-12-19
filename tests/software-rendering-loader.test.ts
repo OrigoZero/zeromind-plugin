@@ -15,6 +15,8 @@ it.skipIf(!supported)(
       expect(before.status).not.toBe(0);
       expect(before.stderr).toContain("error while loading shared libraries: libasound.so.2:");
       const commands: string[][] = [];
+      // What the CLI keeps about this computer goes here, not to this machine's data folder.
+      const kept: Array<{ packages?: string[]; rendering?: string }> = [];
       const services = {
         platform: "linux",
         root: true,
@@ -23,6 +25,9 @@ it.skipIf(!supported)(
           commands.push(command.args);
           if (command.args[0] === "install") fixture.installRuntime();
         },
+        remember: (change: { packages?: string[]; rendering?: "gpu" | "cpu" }) => {
+          kept.push(change);
+        },
         log: () => {},
       };
       expect((await setupSoftwareRendering(fixture.binary, services)).adapter).toBe(
@@ -30,9 +35,13 @@ it.skipIf(!supported)(
       );
       expect(commands.map((args) => args[0])).toEqual(["update", "install"]);
       expect(commands[1]).toContain("libasound2t64");
+      expect(kept).toEqual([
+        expect.objectContaining({ rendering: "cpu", packages: expect.arrayContaining(["libasound2t64"]) }),
+      ]);
       commands.length = 0;
       expect((await setupSoftwareRendering(fixture.binary, services)).kind).toBe("cpu");
       expect(commands).toEqual([]);
+      expect(kept).toHaveLength(1);
     } finally {
       fixture.dispose();
     }

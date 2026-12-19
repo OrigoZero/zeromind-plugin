@@ -116,6 +116,12 @@ describe("context pin", () => {
     expect(measured.code, measured.err).toBe(0);
     expect(measured.out).toContain("w-a");
     expect(seen.at(-1)!["x-zm-engine-session"]).toBe("ses_a");
+    const ran = await run("run", "return world.guid()");
+    expect(ran.code, ran.err).toBe(0);
+    expect(ran.out).toContain("w-a");
+    // A tool that chooses the engine itself names none.
+    expect((await run("call", "session.list")).code).toBe(0);
+    expect(seen.at(-1)!["x-zm-engine-session"]).toBeUndefined();
 
     live.delete("ses_a");
     const gone = await run("call", "execute", "--input", '{"code":"return world.guid()"}');

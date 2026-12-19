@@ -1,9 +1,10 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
+import { installedCpuDriver } from "./cpu-driver.js";
 import { promisify } from "node:util";
 import { existsSync, closeSync, openSync } from "node:fs";
 import { mkdir, open as openFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { McpHttpClient, type ToolOutcome } from "./mcp-client.js";
 import { installEngine, installedEngine } from "./engine-install.js";
@@ -11,6 +12,7 @@ import { cacheDir } from "./config.js";
 import { openWithPlatform } from "./cli-open.js";
 import { executeAndWait } from "./engine-execution.js";
 import { forgetEngine, recordEngine, updateEngine } from "./engine-registry.js";
+import { describeMissingLibrary, missingSharedLibrary } from "./runtime-libraries.js";
 
 type Session = {
   session_id: string;
@@ -198,9 +200,24 @@ export function lastScenarioReport(
 
 const runExecutable = promisify(execFile);
 
-/** Each engine establishes its own portable-application location. */
+/**
+ * The environment an engine runs in. Each engine establishes its own
+ * portable-application location, and a CPU Vulkan driver the CLI unpacked for
+ * this user (`installUserCpuDriver`) is added to the drivers the Vulkan loader
+ * reads.
+ */
 export function engineEnvironment(): NodeJS.ProcessEnv {
-  return { ...process.env, APPIMAGE: undefined, APPDIR: undefined };
+  const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE: undefined, APPDIR: undefined };
+  const driver = installedCpuDriver();
+  if (driver) {
+    // A list that replaces the system's drivers (`VK_DRIVER_FILES`, or the
+    // older `VK_ICD_FILENAMES`) is the one the loader reads; otherwise the
+    // driver joins the system's through `VK_ADD_DRIVER_FILES`.
+    const variable = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].find((name) => env[name]?.trim()) ?? "VK_ADD_DRIVER_FILES";
+    const named = env[variable]?.split(delimiter).filter(Boolean) ?? [];
+    if (!named.includes(driver)) env[variable] = [...named, driver].join(delimiter);
+  }
+  return env;
 }
 
 /** The environment variable a launched engine reads the secret it signs its world-load reports with from. */
@@ -254,7 +271,7 @@ export function describeStoppedLoad(report: WorldLoadReport, logfile: string): s
 }
 
 /** Reads the lines an engine appends to its log, from where the last read ended. */
-class LogFollower {
+export class LogFollower {
   private offset = 0;
   private partial = "";
   constructor(private readonly path: string) {}
@@ -284,11 +301,21 @@ class LogFollower {
  * current is used at once, a newer release is installed. When the release
  * feed cannot be read, the installed engine is used and the reason is named;
  * with none installed, an engine the system registered is used.
+ *
+ * Either way, what the engine needs from this computer (its libraries and the
+ * driver the CLI set up for it) is checked, and put back where it is gone.
  */
 export async function launchableEngine(
   explicit: string | undefined,
   log: (line: string) => void,
 ): Promise<string> {
+  const binary = await chooseEngine(explicit, log);
+  const { repairRuntime } = await import("./runtime-repair.js");
+  await repairRuntime(log);
+  return binary;
+}
+
+async function chooseEngine(explicit: string | undefined, log: (line: string) => void): Promise<string> {
   if (explicit ?? process.env.ZERO_ENGINE_BIN) return (await findEngine(explicit))!;
   try {
     return (await installEngine({ log })).binary;
@@ -307,7 +334,7 @@ export async function launchableEngine(
 }
 
 /** How long a headless engine the CLI launches may go unused before it stops, in minutes. */
-export const DEFAULT_HEADLESS_IDLE_MINUTES = 90;
+export const DEFAULT_HEADLESS_IDLE_MINUTES = 60;
 
 const acceptedArguments = new Map<string, Promise<string>>();
 
@@ -386,14 +413,23 @@ export type RendererDiagnostic = {
 };
 
 /** What a failed renderer check tells the person, from what the engine printed. */
-export function describeRendererCheckFailure(output: string): string {
+export function describeRendererCheckFailure(output: string, release?: string): string {
+  const library = missingSharedLibrary(output);
+  if (library) return describeMissingLibrary(library, release);
   const glibc = /version `GLIBC_([0-9.]+)' not found/.exec(output);
   if (glibc)
     return (
       `The engine cannot start on this system: it needs glibc ${glibc[1]} or newer, which this system's C library does not provide.\n` +
       "zero engine install installs the newest published engine; when that is the engine already installed, no published engine runs on this system's C library yet."
     );
-  return `Headless renderer check failed: ${output}\nUpdate the engine with zero engine install. CPU rendering requires a software graphics driver such as Mesa lavapipe on Linux or D3D12 WARP on Windows.`;
+  // The engine's note that it skipped its own update check (the CLI updates a
+  // CLI-managed engine itself) says nothing about the renderer.
+  const said = output
+    .split("\n")
+    .filter((line) => !line.startsWith("zero: update check skipped"))
+    .join("\n")
+    .trim();
+  return `Headless renderer check failed: ${said}\nUpdate the engine with zero engine install. CPU rendering requires a software graphics driver such as Mesa lavapipe on Linux or D3D12 WARP on Windows.`;
 }
 
 export async function checkHeadlessRenderer(

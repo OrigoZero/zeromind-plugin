@@ -44,7 +44,7 @@ export const linkMachine = async (opts: {
   while (Date.now() < deadline) {
     const status = await pollLinkStatus(cache);
     if (status.status === "approved") {
-      const next = updateCache({ user_id: status.user_id });
+      const next = await updateCache({ user_id: status.user_id });
       opts.out(`Linked: this machine acts as @${status.username ?? "your bot"}.`);
       return next;
     }
@@ -110,6 +110,13 @@ zeromind upload <path> --world <w>   copy a file or folder into a world's engine
 zeromind open <world> [--play]       open a world on this machine — desktop engine, or a browser tab
 `;
 
+/** What this machine is linked as, in one line. */
+export const linkStatusLine = (): string => {
+  const cache = loadCache();
+  if (!cache || !installSecret(cache)) return "not linked — run `zeromind link`";
+  return `linked (install ${cache.install_id}, user ${cache.user_id ?? "?"}, issuer ${cache.issuer ?? "https://origozero.ai"})`;
+};
+
 export const runLinkCli = async (argv: string[]): Promise<void> => {
   const out = (s: string) => process.stdout.write(s + "\n");
   const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -124,9 +131,7 @@ export const runLinkCli = async (argv: string[]): Promise<void> => {
       return;
     }
     case "status": {
-      const cache = loadCache();
-      if (!cache || !installSecret(cache)) out("not linked — run `zeromind link`");
-      else out(`linked (install ${cache.install_id}, user ${cache.user_id ?? "?"}, issuer ${cache.issuer ?? "https://origozero.ai"})`);
+      out(linkStatusLine());
       return;
     }
     case "unlink": {

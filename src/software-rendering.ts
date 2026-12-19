@@ -1,6 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
+import { installUserCpuDriver } from "./cpu-driver.js";
+import { debianUsesT64 } from "./runtime-libraries.js";
+import { rememberRuntime, runQuietly, runtimeLogPath } from "./runtime-repair.js";
 import {
   checkHeadlessRenderer,
   engineEnvironment,
@@ -24,6 +27,7 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
     );
   const command = (args: string[]): Command =>
     root ? { program: "apt-get", args } : { program: "sudo", args: ["-n", "apt-get", ...args] };
+  const suffix = debianUsesT64(release) ? "t64" : "";
   return [
     command(["update"]),
     command([
@@ -33,39 +37,38 @@ export function softwareDriverCommands(release: string, root: boolean): Command[
       "ca-certificates",
       "libstdc++6",
       "libgcc-s1",
-      "libssl3t64",
+      `libssl3${suffix}`,
       "libudev1",
       "libdbus-1-3",
-      "libasound2t64",
+      `libasound2${suffix}`,
       "libvulkan1",
       "mesa-vulkan-drivers",
     ]),
   ];
 }
 
-async function run(command: Command, log: (line: string) => void): Promise<void> {
-  log(`Running ${command.program} ${command.args.join(" ")}`);
-  const child = spawn(command.program, command.args, {
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, DEBIAN_FRONTEND: "noninteractive" },
-  });
-  for (const output of [child.stdout, child.stderr]) {
-    output.setEncoding("utf8");
-    output.on("data", (text: string) => log(text.trimEnd()));
-  }
-  await new Promise<void>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code, signal) =>
-      code === 0
-        ? resolve()
-        : reject(
-            new Error(
-              `CPU-driver setup stopped (${code ?? signal}). Run with root access or noninteractive sudo, then retry zero engine install --software-rendering.`,
-            ),
-          ),
+/**
+ * Run one package-manager command with its output in the runtime log, so a
+ * start says what it installs in one line rather than the package manager's
+ * every line.
+ */
+async function run(command: Command): Promise<void> {
+  try {
+    await runQuietly(command, runtimeLogPath());
+  } catch (error) {
+    let end = "";
+    try {
+      end = (await readFile(runtimeLogPath(), "utf8")).trimEnd().split("\n").slice(-12).join("\n");
+    } catch {
+      /* No log to quote. */
+    }
+    throw new Error(
+      `CPU-driver setup stopped: ${(error as Error).message}. The end of its output (${runtimeLogPath()}):\n${end}` +
+        (command.program === "sudo"
+          ? "\nsudo -n runs only where sudo asks no password; with root access, retry zero engine install --software-rendering."
+          : ""),
     );
-  });
+  }
 }
 
 const exec = promisify(execFile);
@@ -85,7 +88,20 @@ const defaults = {
       })
     ).stdout,
   release: () => readFile("/etc/os-release", "utf8"),
-  run,
+  /** Whether `sudo -n` runs a command without asking for a password. */
+  sudo: async () => {
+    try {
+      await exec("sudo", ["-n", "true"], { windowsHide: true, timeout: 10000 });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  userDriver: async (log: (line: string) => void) => {
+    await installUserCpuDriver({ log });
+  },
+  run: run as (command: Command, log: (line: string) => void) => Promise<void>,
+  remember: rememberRuntime,
   log: (line: string) => {
     process.stderr.write(line + "\n");
   },
@@ -116,8 +132,23 @@ export async function setupSoftwareRendering(
   if (services.platform !== "linux") throw firstError;
   let provisioned = false;
   const provision = async () => {
+    if (!services.root && !(await services.sudo())) {
+      // Nothing can be installed system-wide: unpack the distribution's CPU
+      // driver into the CLI's own directory instead.
+      services.log("No root access or noninteractive sudo: setting up a CPU Vulkan driver for this user.");
+      await services.userDriver(services.log);
+      services.remember({ userDriver: true, rendering: "cpu" });
+      provisioned = true;
+      return;
+    }
     const commands = softwareDriverCommands(await services.release(), services.root);
+    const install = commands.at(-1)!;
+    const packages = install.args.slice(install.args.indexOf("--no-install-recommends") + 1);
+    services.log(
+      `Installing the engine's libraries and a CPU renderer: ${packages.join(", ")} (${services.root ? "apt-get" : "sudo apt-get"}; output in ${runtimeLogPath()}).`,
+    );
     for (const command of commands) await services.run(command, services.log);
+    services.remember({ packages, rendering: "cpu" });
     provisioned = true;
   };
   let help: string;
@@ -125,6 +156,10 @@ export async function setupSoftwareRendering(
     help = await services.capabilities(binary);
   } catch (error) {
     if (!missingRuntimeLibrary(error)) throw error;
+    if (!services.root && !(await services.sudo()))
+      throw new Error(
+        `The engine cannot start: this system lacks a library it needs, and installing one takes root access or noninteractive sudo. ${(error as Error).message.split("\n")[0]}`,
+      );
     await provision();
     help = await services.capabilities(binary);
   }

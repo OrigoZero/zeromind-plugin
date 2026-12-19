@@ -9,24 +9,44 @@ import { shellInvocation } from "./shell-invocation.js";
 import { watchStdin, type StdinWatch } from "./stdin-prefetch.js";
 import { executeAndWait } from "./engine-execution.js";
 import { contextPin, lostPinMessage, pinContext, pinFromAnswer, unpinContext } from "./cli-pin.js";
-
-/** Tools that choose or release the engine themselves, so a call of one names no pinned engine. */
-const CHOOSING_TOOLS = new Set([
-  "session.connect",
-  "world.connect",
-  "world.disconnect",
-  "world.launch",
-  "world.open",
-  "session.list",
-]);
+import { FIRST_RUN_HELP } from "./cli-first-run.js";
+import { EXPORT_HELP } from "./cli-export.js";
+import { SHOW_HELP } from "./cli-show.js";
+import { PREVIEW_HELP } from "./cli-preview.js";
+import { MCP_HELP } from "./cli-mcp.js";
+import { AGENT_HELP } from "./agent-skill.js";
 
 /** How long the first call waits for a command whose stdin is complete before streaming takes over. */
 const INLINE_WINDOW_MS = 10_000;
 /** The same wait while stdin may still carry input or a person may still type, which streaming forwards. */
 const INLINE_OPEN_STDIN_WINDOW_MS = 2_000;
 
-export const REMOTE_HELP = `zero — use a Zero world through its hosted connection
+export const REMOTE_HELP = `zero: make games in Zero worlds from a terminal
 
+First run, no account needed:
+  zero new "My Game"                    install the engine and start it on this computer (offline when not signed in)
+  zero guide readme                     read how to build in it
+  zero run 'return 1 + 1'               run Luau in that engine
+  zero capture -o shot.png              save what it renders as an image
+  zero play                             run the game, then zero input / zero record / zero capture --describe
+  zero agent --skill                    print the Zero skill to save, so the next game needs no address
+  zero open ./my-game                   bring the game back after its engine stopped (idle, closed, a new session)
+
+Several games, several engines (each shell or agent names its own):
+  zero new "Racer"                      one engine per game; with two running, a command names its engine:
+  zero --engine "Racer" run 'return 1'  or ZERO_ENGINE=Racer in that shell
+  zero engines                          the engines that run here, and the ones that stopped with why
+
+Keeping the engine:
+  zero update                           install the newest engine in place of the one installed
+  zero engine list                      the installed engine versions, their sizes and what runs from them
+
+With an account (worlds in ZeroMind, publishing):
+  zero login --no-browser               approve this CLI's agent once; a person opens the printed link
+  zero new "My Game"                    create a world and open a headless engine on it
+  zero publish -m "first version"       commit, push and share it
+
+${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}${MCP_HELP}${AGENT_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -39,16 +59,21 @@ zero --context <agent> open <world> [--branch <branch>] [--native|--browser]
                                         connect or install, launch and await an engine
   --headless [--software-rendering]       start an offscreen native engine, optionally on CPU
   --width <pixels> --height <pixels>      headless framebuffer size
-  --idle-minutes <minutes>               stop a headless engine after this long with no call (default 90, 0 never)
+  --idle-minutes <minutes>               stop a headless engine after this long with no call (default 60, 0 never)
 zero --context <agent> open <world> --play --headless [--scenario <name>]
                                         start the world as a player runs it (runtime profile, in play)
   --scenario <name>                      replay a scenario once the world is up and print its report
   --scenario-seconds <s> --scenario-frame-rate <fps>   how long it runs and the step it runs at
   --report <file>                        write the report to this file instead of printing it
   --keep                                 leave the player running after the report
-zero engines                             list the native engines this CLI launched that still run
-zero --context <agent> close              stop the engines this context launched, with their sub-clients
+zero open <folder> | "<game>"            start the engine of a game zero new made on this computer again
+zero engines                             list the engines that run on this computer, and the local ones that stopped
+zero close                               stop the engine that runs on this computer (several running:
+                                         zero --engine <name> close), and this context's engines in ZeroMind
   --session <id> | --all                 stop the engine on that session, or every engine listed
+zero update                              install the newest engine release in place of the installed one
+zero engine list                         the installed engine versions, their sizes, and the engines running from each
+zero engine prune                        remove every engine version no engine runs from, except the current one
 zero engine install [--version <version>] install a verified native release
   --software-rendering                   verify CPU rendering; provision Debian/Ubuntu drivers if needed
 zero engine status                       show the CLI-managed native installation
@@ -60,15 +85,16 @@ zero --context <agent> bash -s            read a shell script from host stdin
 zero --context <agent> bash -i            interactive shell with local line editing
 zero bash-env                            print a Bash startup file that routes commands to Zero
 
-ZERO_CONTEXT supplies --context. Codex's CODEX_THREAD_ID is used when present.
-Use a distinct context per agent; reuse it across calls to keep the engine pin
-and shell state. Worlds, files and shell execution live in the selected engine.
+ZERO_CONTEXT supplies --context. Codex's CODEX_THREAD_ID is used when present,
+and the signed-in agent's own name otherwise. Several agents on one machine
+each name their own context; reuse it across calls to keep the engine pin and
+shell state. Worlds, files and shell execution live in the selected engine.
 zero open uses the same managed launch with ZERO_CONTEXT or CODEX_THREAD_ID.
 zero open <world> --play opens the player; --dry-run previews an open URL.
 
 Existing integration commands:
 zeromind link       link an agent account through /link
-zeromind status     show the machine's linked identity
+zeromind status     show the engine's state and the machine's linked identity
 zeromind unlink     revoke that link
 zeromind install <harness>   configure the hosted connector
 zeromind upload <path> --world <world>   transfer local files
@@ -146,6 +172,52 @@ function required(args: string[], index: number, flag: string): string {
   return value;
 }
 
+/**
+ * Stop engines as `zero close` does: the local engine `engine` (or
+ * `ZERO_ENGINE`) names, else the only one that runs, and this context's
+ * engines in ZeroMind; the engine on `session`; or (`all`) every engine this
+ * CLI started. With several local engines running and none named, nothing is
+ * stopped and they are named. Answers what it stopped.
+ */
+export async function closeEngines(
+  options: { session?: string; all?: boolean; engine?: string },
+  context: string | undefined,
+): Promise<Array<Record<string, unknown>>> {
+  const { session, all } = options;
+  const named = options.engine ?? (process.env.ZERO_ENGINE || undefined);
+  // The engines `zero new` started on this computer with no sign-in.
+  const closed: Array<Record<string, unknown>> = [];
+  if (!session) {
+    const { chooseLocalEngine, runningLocalEngines, stopLocalEngine } = await import("./local-engine.js");
+    const locals = all ? runningLocalEngines() : [chooseLocalEngine(named)].filter((e) => e !== undefined);
+    for (const local of locals) {
+      const stopped = await stopLocalEngine(local);
+      if (stopped) closed.push({ pid: stopped.pid, local: stopped.name, ...(stopped.dir ? { dir: stopped.dir } : {}) });
+    }
+    // A named engine is the one meant: the engines in ZeroMind stay.
+    if (named && !all) return closed;
+  }
+  const { closeEngine, runningEngines } = await import("./engine-registry.js");
+  const engines = await runningEngines();
+  // With no engine in ZeroMind running, nothing needs a sign-in to decide.
+  const conversation =
+    all || session || !engines.length ? undefined : await conversationId(remoteUrl(), context);
+  const chosen = engines.filter((e) =>
+    all ? true : session ? e.sessionId === session : e.conversation === conversation,
+  );
+  if (!chosen.length && !closed.length)
+    throw new Error(
+      engines.length
+        ? "No running engine matches; zero engines lists the ones this CLI launched."
+        : "No engine this CLI launched is running.",
+    );
+  for (const engine of chosen) await closeEngine(engine);
+  // The engine this context drove is gone, so it names none until one is opened.
+  if (conversation) unpinContext(conversation);
+  closed.push(...chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })));
+  return closed;
+}
+
 /** Run a `zero` command; host stdin is released however the command ends. */
 export async function runRemoteCli(argv: string[]): Promise<void> {
   const watch: { current?: StdinWatch } = {};
@@ -161,16 +233,56 @@ export async function runRemoteCli(argv: string[]): Promise<void> {
   }
 }
 
+/** The world of the engine `context` is connected to in ZeroMind. */
+async function contextWorld(context: string | undefined): Promise<string> {
+  const { connectedWorld } = await import("./cli-first-run.js");
+  const endpoint = remoteUrl();
+  const client = new McpHttpClient(
+    endpoint,
+    await cliBearer(),
+    "zero-cli",
+    await conversationId(endpoint, context),
+  );
+  try {
+    return await connectedWorld(client);
+  } finally {
+    await client.close();
+  }
+}
+
 async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch }): Promise<void> {
   const args = [...argv];
   let context: string | undefined;
-  if (args[0] === "--context") {
-    context = required(args, 1, "--context");
+  // `--context` and `--engine` stand before the command, in either order.
+  while (args[0] === "--context" || args[0] === "--engine") {
+    if (args[0] === "--context") context = required(args, 1, "--context");
+    // The flag names the engine as ZERO_ENGINE does, for every module the command reaches.
+    else process.env.ZERO_ENGINE = required(args, 1, "--engine");
     args.splice(0, 2);
   }
   const command = args.shift();
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(REMOTE_HELP);
+    return;
+  }
+  if (command === "mcp") {
+    const { runMcpCli } = await import("./cli-mcp.js");
+    await runMcpCli(args, context);
+    return;
+  }
+  if (command === "export") {
+    const { runExportCli } = await import("./cli-export.js");
+    await runExportCli(args, () => contextWorld(context));
+    return;
+  }
+  const { SHOW_COMMANDS, runShowCommand } = await import("./cli-show.js");
+  if ((SHOW_COMMANDS as readonly string[]).includes(command)) {
+    await runShowCommand(command as (typeof SHOW_COMMANDS)[number], args, context);
+    return;
+  }
+  const { FIRST_RUN_COMMANDS, runFirstRunCommand } = await import("./cli-first-run.js");
+  if ((FIRST_RUN_COMMANDS as readonly string[]).includes(command)) {
+    await runFirstRunCommand(command as (typeof FIRST_RUN_COMMANDS)[number], args, context);
     return;
   }
   if (command === "login") {
@@ -187,7 +299,42 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   if (command === "engines") {
     if (args.length) throw new Error("Usage: zero engines");
     const { runningEngines } = await import("./engine-registry.js");
-    process.stdout.write(JSON.stringify({ engines: await runningEngines() }, null, 2) + "\n");
+    const { runningLocalEngines, stoppedLocalEngines, reopenCommand, engineFlag } = await import(
+      "./local-engine.js"
+    );
+    const local = runningLocalEngines();
+    const stopped = stoppedLocalEngines();
+    process.stdout.write(
+      JSON.stringify(
+        {
+          engines: await runningEngines(),
+          local: local.map((e) => ({
+            name: e.name,
+            pid: e.pid,
+            ...(e.world ? { world: e.world } : { offline: true }),
+            ...(e.dir ? { dir: e.dir } : {}),
+            rendering: e.softwareRendering ? "cpu" : "gpu",
+            ...(e.idleMinutes ? { stops_after_idle_minutes: e.idleMinutes } : {}),
+            log: e.log,
+            startedAt: e.startedAt,
+            ...(local.length > 1 ? { reach: `zero ${engineFlag(e.name)} <command>` } : {}),
+          })),
+          ...(stopped.length
+            ? {
+                stopped: stopped.map((e) => ({
+                  name: e.name,
+                  why: e.stopped,
+                  ...(e.stoppedAt ? { at: e.stoppedAt } : {}),
+                  ...(e.dir ? { dir: e.dir } : {}),
+                  back: reopenCommand(e),
+                })),
+              }
+            : {}),
+        },
+        null,
+        2,
+      ) + "\n",
+    );
     return;
   }
   if (command === "close") {
@@ -196,30 +343,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     for (let i = 0; i < args.length; i++) {
       if (args[i] === "--all") all = true;
       else if (args[i] === "--session") session = required(args, ++i, "--session");
-      else throw new Error("Usage: zero [--context <agent>] close [--session <id> | --all]");
+      else throw new Error("Usage: zero [--context <agent>] [--engine <name>] close [--session <id> | --all]");
     }
     if (all && session) throw new Error("Choose --session <id> or --all");
-    const { closeEngine, runningEngines } = await import("./engine-registry.js");
-    const engines = await runningEngines();
-    const conversation = all || session ? undefined : await conversationId(remoteUrl(), context);
-    const chosen = engines.filter((e) =>
-      all ? true : session ? e.sessionId === session : e.conversation === conversation,
-    );
-    if (!chosen.length)
-      throw new Error(
-        engines.length
-          ? "No running engine matches; zero engines lists the ones this CLI launched."
-          : "No engine this CLI launched is running.",
-      );
-    for (const engine of chosen) await closeEngine(engine);
-    if (conversation) unpinContext(conversation);
-    process.stdout.write(
-      JSON.stringify(
-        { closed: chosen.map((e) => ({ pid: e.pid, world: e.world, session: e.sessionId })) },
-        null,
-        2,
-      ) + "\n",
-    );
+    const closed = await closeEngines({ session, all }, context);
+    process.stdout.write(JSON.stringify({ closed }, null, 2) + "\n");
     return;
   }
   if (command === "logout") {
@@ -244,6 +372,15 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
         return;
       }
       const { parseWorldReference, runOpenCli } = await import("./cli-open.js");
+      const { openLocalGame, localOpenTarget } = await import("./cli-reopen.js");
+      const target = localOpenTarget(args);
+      if (target !== undefined) {
+        const log = (line: string) => process.stderr.write(line + "\n");
+        const opened = await openLocalGame(target, args, log);
+        process.stdout.write(JSON.stringify(opened.result, null, 2) + "\n");
+        if (opened.next) log(opened.next);
+        return;
+      }
       // A play the CLI launches and follows itself: headless, on a named
       // executable, or running a scenario. Any other play is opened through
       // the machine's zero:// handler or a browser tab.
@@ -298,7 +435,8 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
         else if (argument === "--edit") {
           /* Editor mode is the managed launch default. */
         } else if (argument === "--play") open.play = true;
-        else if (argument === "--keep") open.keep = true; else if (argument === "--headless") open.headless = true;
+        else if (argument === "--keep") open.keep = true;
+        else if (argument === "--headless") open.headless = true;
         else if (argument === "--software-rendering") open.softwareRendering = true;
         else if (argument === "--browser") open.browser = true;
         else if (argument === "--new") open.newSession = true;
@@ -366,8 +504,7 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
   );
   // A command that runs in the engine names the engine the context is pinned
   // to, so the service runs it there or refuses it naming that engine.
-  const names =
-    command === "tools" || command === "bash" || (command === "call" && !CHOOSING_TOOLS.has(tool!));
+  const names = command === "tools" || command === "bash" || command === "call";
   const pin = names ? contextPin(conversation) : undefined;
   const client = new McpHttpClient(
     endpoint,

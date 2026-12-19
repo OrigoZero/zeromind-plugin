@@ -14,6 +14,8 @@ canonical one-click flow.
 | Cursor | [Cursor Marketplace](https://cursor.com/docs/reference/plugins) | [`cursor-plugin/`](./cursor-plugin/), listed by `.cursor-plugin/marketplace.json` at the repo root | Submit the repository link at [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish) |
 | Zed | [Zed extensions](https://zed.dev/extensions) | [`zed-extension/`](./zed-extension/) | PR to `zed-industries/extensions` |
 | Continue | [Continue Hub](https://hub.continue.dev/) | [`continue-hub/`](./continue-hub/) | Publish blocks via the Continue Hub web UI as `OrigoZero/zeromind-rule` + `OrigoZero/zeromind-mcp` |
+| ChatGPT (dots, ChatGPT, Work, Codex) | [Plugin directory](https://developers.openai.com/plugins/deploy/submission) | [`chatgpt-plugin/`](./chatgpt-plugin/): the Zero skill, skills only | Upload the release's `zero-engine-chatgpt-plugin-<version>.zip` in OpenAI's plugin portal |
+| Grok Build (Grok Bot, the `grok` terminal) | [xAI plugin marketplace](https://github.com/xai-org/plugin-marketplace) | [`grok-plugin/`](./grok-plugin/): the Zero skill and `zero mcp` | PR the release's `zero-engine-grok-entry.json` to `xai-org/plugin-marketplace` |
 
 Each subdirectory has a `README.md` with the exact submit / publish steps,
 and the package layout follows that registry's schema.
@@ -29,6 +31,12 @@ The Gemini, Codex and Cursor directories read a manifest from the repo
 root, not from here. Those root files point back into `skills/`,
 `templates/` and these bundles, and `tests/directory-manifests.test.ts`
 fails when a root manifest and its bundle disagree.
+
+The `chatgpt-plugin/` and `grok-plugin/` packages and `agents-md/keep-zero.md`
+(the last section of origozero.ai's `/agents.md`) carry the Zero skill for
+agents with a computer of their own. They are rendered, not copied: the source
+is `agent-skill/zero-engine/SKILL.md`, which `zero agent --skill` prints, and
+`node tools/render-agent-plugins.mjs` writes them after `npm run build`.
 
 ## Until each registry listing is live
 

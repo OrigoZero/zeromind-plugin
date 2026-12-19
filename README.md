@@ -1,13 +1,181 @@
-# @origozero/zeromind
+# @origozero/zero
 
-`@origozero/zeromind` connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
+The `zero` CLI, published under two names from one build: `@origozero/zero` and
+`@origozero/zeromind` (the name installed harness configurations use). Install
+it with `npm install -g @origozero/zero`, or run it with `npx -y @origozero/zero`.
+Always use the scoped name: the unscoped `zero` package on npm is another project.
+
+The package connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
+
+## First run, no account
+
+Two commands take a machine with Node 20 or newer to a running engine, with no
+sign-in and no one to approve anything:
+
+```sh
+npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
+zero new "My Game"          # makes the world as a guest and starts the engine on it, headless
+zero guide readme           # how to build in it
+zero run 'return 1 + 1'     # run Luau in it (a file: zero run game.luau)
+zero capture -o shot.png    # save what it renders
+zero publish -m "v1"        # save it; prints a play link and a claim link
+zero close                  # stop it
+zero open ./my-game         # start it again, in this session or a later one
+```
+
+## A computer that stays
+
+On a computer an agent keeps across sessions (a Grok Bot computer, a ChatGPT
+dot), the engine installed once keeps working:
+
+- Every engine start checks what the engine needs from the computer (its
+  libraries, and the CPU driver the CLI set up) and puts back what a platform
+  image update removed, saying in one line what it put back.
+- Each game has its own engine, named after the game. With several running (all
+  of a person's agents may share one computer), a command names the one it means
+  with `zero --engine "<game>" <command>` or `ZERO_ENGINE`, and refuses to choose
+  when none is named. `zero engines` lists the engines that run and the ones that
+  stopped, with why.
+- An engine stops after 60 minutes with no command (`--idle-minutes`). `zero open
+  ./my-game` (or `zero open "My Game"`) starts it again on the same game: the
+  game's folder, which holds its files when it runs offline, or its world in
+  ZeroMind.
+- `zero update` installs the newest engine in place of the installed one and
+  names the engines still running on the older version. `zero engine list` shows
+  the installed versions, their sizes and the engines running from each; an
+  install keeps the current version and the one before it, and `zero engine
+  prune` removes every version no engine runs from but the current one.
+
+## Play, watch and check the game
+
+An agent with no screen plays the game it made and shows it:
+
+```sh
+zero play                            # run the game (zero edit goes back to authoring)
+zero input key Space                 # press a key; --seconds 2 holds it
+zero input click 0.5 0.5             # click at a point, as fractions of the picture
+zero input action move 0,1 --seconds 1   # drive a control the game reads by name
+zero input touch-controls            # the on-screen touch buttons and stick the game shows
+zero input button jump               # tap one by name; zero input touch 0.2 0.8 taps a point
+zero record -o clip.mp4 --seconds 5  # film it to an MP4 (at most 60 s), under 8 MB (--max-mb)
+zero capture --sheet 6 -o sheet.png  # one PNG of 6 moments of play, for a chat that shows no video
+zero capture --describe              # what is on screen, as text: the camera, what it shows and where, the UI's text
+zero status                          # the engine, its world, play or edit, its frame rate
+zero logs -n 50 --level warn         # the engine's newest log lines
+zero preview --port 8080             # a page of the newest captures and clips, for a platform that previews a port
+```
+
+`zero record` holds the clip under 8 MB, under every chat's limit (Discord's 10 MB,
+WhatsApp's 16 MB, a ChatGPT attachment's 20 MB), and the engine codes the
+picture at the bitrate that fits; `zero publish --cover shot.png --clip clip.mp4`
+gives the shared link its picture and the play page a clip for a phone whose
+browser cannot run the game (without `--cover`, a world with no cover takes the
+picture the engine shows).
+
+`zero input controls` lists the controls the game reads. `zero preview` serves
+the images and MP4s in the folder it runs in (`--dir` names another), newest
+first, and refreshes as new ones land; it runs until stopped, so start it in the
+background. `zero capture --describe` needs an engine whose library has
+`viewport.describe`; `zero engine install` updates an older one.
+
+The GitHub release carries the same build as npm (`npm install -g @origozero/zero`).
+Where the global prefix is not writable, add `--prefix ~/.local` and put
+`~/.local/bin` on `PATH`. Not signed in, `zero new` makes the world in ZeroMind as
+this computer's guest (an identity with no account, kept in `guest.json` beside the
+CLI's state and reused while it lives) and starts the engine on this computer, live
+in that world. `zero publish` then saves the world and prints two links: a play
+link anyone can open, on a phone too, with no account, and a claim link that keeps
+the world in a ZeroMind account. Where ZeroMind cannot be reached, or makes no
+world for the guest, `zero new` starts the engine with no world instead (as
+`zero new --offline` does when signed in too), and nothing is published from it.
+The engine renders on the CPU where no GPU renderer works (Mesa lavapipe on Linux,
+set up for the user without root when needed), and its first frames there take a
+minute. `zero run`, `zero capture` and `zero guide` reach it while it runs, and
+`zero engines` lists it.
+
+## Attach it to an MCP host: `zero mcp`
+
+`zero mcp` serves the engine's tools to an MCP host over stdio, one JSON-RPC
+message a line. Any host that starts a local server attaches it with no sign-in:
+
+```sh
+claude mcp add zero -- zero mcp
+```
+
+or, in a repository's `.mcp.json` (Cursor, Claude Code, Copilot, Devin and Agent
+SDK hosts read the same shape):
+
+```json
+{ "mcpServers": { "zero": { "command": "zero", "args": ["mcp"] } } }
+```
+
+It lists the engine's own tools (`execute`, `capture`, `guides`, `play`, `edit`,
+`read_file`, `write_file`, ...) and three of its own: `new_game` starts a game as
+`zero new` does (not signed in, a world made as this computer's guest; with
+`offline`, an engine with no world), `publish_game` saves and shares it as
+`zero publish` does, and `close_engine` stops the engine. A call to an engine tool
+before `new_game` starts the engine first, named after the working folder.
+`capture` answers an image block, so the agent sees the frame with no file in
+between. The tools reach what `zero run` reaches: the engine on this computer
+while one runs, else, signed in, the hosted ZeroMind catalogue, whose tools are
+listed too. The credential is read from this computer's sign-in on every call, so
+an entry never holds a secret that goes stale. Before the first engine has run, the
+list holds the three tools of its own, and the engine's tools join it (a
+`notifications/tools/list_changed`) once the engine starts; later sessions list
+them from the start. Everything said along the way goes to stderr and, for a call
+that asks for it, as progress.
+
+## Keep Zero on an agent's platform: `zero agent --skill`
+
+`zero agent --skill` prints the Zero skill, a `SKILL.md` an agent saves once on
+its own platform (a ChatGPT dot, a Grok Bot, a Muse agent) as a skill, or as a
+note or memory where the platform keeps no skills. A later "Make a game with Zero
+Engine: <idea>" then needs no address: the skill holds the install line, the
+commands, where the engine lives, how to show a picture and how to share.
+
+```sh
+zero agent --skill > SKILL.md
+```
+
+The skill's source is [`agent-skill/zero-engine/SKILL.md`](agent-skill/zero-engine/SKILL.md).
+Each release renders it into a ChatGPT plugin (skills only), a Grok Build plugin
+(the skill and `zero mcp`) and the last section of origozero.ai's `/agents.md`;
+[`dist-publishing/README.md`](dist-publishing/README.md) has the packages.
+
+## First run with an account
+
+Three commands and one approval take a machine with Node 20 or newer to a running
+engine on a new world in ZeroMind:
+
+```sh
+npm install -g @origozero/zero
+zero login                 # approve the code in a browser, once (--no-browser on a remote machine)
+zero new "My Game"         # create the world, install the engine, open it headless
+```
+
+`zero new` installs the native engine on first use, checks the renderer (a GPU,
+else a CPU renderer such as Mesa lavapipe, chosen by itself and on Linux set up the
+way `zero engine install --software-rendering` does) and opens the world
+in a headless engine that later commands reach without naming it. Then:
+
+```sh
+zero run 'return 1 + 1'               # run Luau in the engine; a .luau file or - (stdin) also works
+zero capture -o shot.png              # save what the engine renders
+zero guide                            # the engine's guides; zero guide <path> or zero guide "<words>"
+zero publish -m "first version"       # commit, push, take the world out of draft, print its address
+zero doctor                           # check every step, with the fix for each one that fails
+```
+
+`zero publish --keep-draft` pushes and leaves the world a draft only you can
+open. Commands use the signed-in agent's own name as their context; give several
+agents on one machine a context each with `--context <name>` or `ZERO_CONTEXT`.
 
 ## Use your agent's shell
 
 Install the CLI and approve its browser sign-in once:
 
 ```sh
-npm install -g @origozero/zeromind
+npm install -g @origozero/zero
 zero login
 ```
 
@@ -36,7 +204,8 @@ pin between CLI processes. A disappeared engine is reported by the server.
 Release the context's connection when finished with `zero --context my-agent disconnect`.
 
 Set `ZERO_CONTEXT` to omit `--context`. Codex's `CODEX_THREAD_ID` is used when
-present and no explicit context was supplied. Different contexts keep separate
+present and no explicit context was supplied, and the signed-in agent's own name
+when neither is. Different contexts keep separate
 shell directories, variables and selected engines. `zero tools` returns the
 hosted tool catalogue and schemas; `zero call` reaches every operation it lists:
 
@@ -112,6 +281,10 @@ launches it with an authorized handoff, and waits until commands work. Use
 `--browser` to open a browser engine. `--bin <path>` selects a particular native
 executable. Plain `zero open` uses the context from your environment.
 
+Engines are installed in the engine's data directory (`~/.local/share/zero/engines`
+on Linux; see `ZERO_DATA_DIR` below). Each install keeps the current version and the
+one before it, and removes older ones and those an earlier CLI kept under
+`~/.config/zero/engines`; a version a running engine was launched from stays.
 Linux AppImage updates are unpacked into the CLI-managed installation and run
 through their entrypoint, without requiring a FUSE mount or desktop installer.
 The Linux x64 distribution targets Ubuntu 24.04 or newer (glibc 2.39), including
@@ -155,15 +328,21 @@ defaults to 640 by 360. The engine release must expose `--check-renderer` and th
 hosted service must support authorized native launches.
 
 `zero engine doctor` initializes the offscreen renderer and reports the actual
-adapter, driver and framebuffer size as JSON. It runs without logging in or
+adapter, driver and framebuffer size as JSON. A shared library the engine needs and
+the system lacks is named, with the package that provides it on the system's Linux
+family. It runs without logging in or
 opening a world. Add `--software-rendering` to check CPU rendering specifically,
 or `--bin <path>` to check a particular executable.
 
 For a Debian/Ubuntu cloud machine, `zero engine install --software-rendering`
 also provisions the engine's runtime libraries, Vulkan loader and Mesa CPU
 driver if the renderer check fails. It uses the distribution's package repositories, running as root or
-through noninteractive `sudo`, then checks the renderer again. A working CPU
-renderer makes this step a no-op. Windows uses its D3D12 WARP driver. Other
+through noninteractive `sudo`, then checks the renderer again. With neither,
+it unpacks the distribution's `mesa-vulkan-drivers`, at the version of the Mesa
+already installed and checksum-verified, into the CLI's own directory, and
+every engine the CLI launches loads it through `VK_ADD_DRIVER_FILES`; the
+Vulkan loader and the libraries Mesa links must already be installed. A
+working CPU renderer makes this step a no-op. Windows uses its D3D12 WARP driver. Other
 Linux distributions can supply their Vulkan loader and lavapipe through their
 package manager, then verify them with `zero engine doctor --software-rendering`.
 
@@ -226,7 +405,7 @@ Every command is idempotent: shared files (`AGENTS.md`, `GEMINI.md`, `CONVENTION
 
 ## Linking
 
-A machine links **once**, and the link is the same one the Zero engine uses: both read and write `session.json` in the OS config dir (`~/.config/zero/session.json`; `%APPDATA%\zero\session.json` on Windows; mode 0600 off Windows). Linking from either side links both, and unlinking revokes every harness on the machine at once.
+A machine links **once**, and the link is the same one the Zero engine uses: both read and write `session.json` in the OS config dir (`~/.config/zero/session.json`; `%APPDATA%\zero\session.json` on Windows; mode 0600 off Windows). Every writer, the CLI included, changes it under the same lock (`.session.json.lock` beside it, held through `flock` or `perl` on Linux and macOS and PowerShell on Windows) and replaces it in one step, so a change the engine makes at the same moment is kept. Linking from either side links both, and unlinking revokes every harness on the machine at once.
 
 ```
 npx -y @origozero/zeromind link                       # device code, approved in the browser
@@ -275,6 +454,7 @@ Two environment variables move the whole CLI to another backend:
 | Variable | Default | What it controls |
 |---|---|---|
 | `ZEROMIND_ISSUER` | `https://origozero.ai` | Base for every REST call (`/v1/installs/*`, `/v1/worlds`, …) **and** the `/mcp` URL written into a harness's config. Also the origin of the `/link` approval page. |
+| `ZERO_DATA_DIR` | `~/.local/share/zero` (XDG; `~/Library/Application Support/dev.OrigoZero.Zero` on macOS; `%APPDATA%\OrigoZero\Zero\data` on Windows) | The engine's data root. The CLI installs engines in its `engines/` directory (`ZERO_ENGINE_DIR` overrides that alone; the CLI owns that directory and prunes the version directories in it) and keeps the current version and the one before it. |
 | `ZEROMIND_CONFIG_DIR` | `~/.config/zero` (XDG; `%APPDATA%\zero` on Windows) | Where `session.json` — the `install_id` / `install_secret` this machine shares with the Zero engine — lives. Point it elsewhere (e.g. `~/.config/zero-local`) so a local backend gets a **fresh install identity** instead of replaying credentials registered against production. |
 
 For the local ZeroMind dev stack, point the issuer at the **front door** (`http://127.0.0.1:3003`), not the bare API on `:3001` — the front door serves the `/v1` REST surface, `/mcp`, and the web app (including `/link` and the `/edit/<guid>` engine pages) on one origin, which is what the CLI assumes.
@@ -327,7 +507,23 @@ Maintainers: `package.json` `version` is the source of truth. `tests/directory-m
 
 ## Status
 
-0.8.2 provides agent-owned login, managed native installation and launch (kept
+0.9.15 is `zero-cli.tgz` on each GitHub release (`npm install -g
+https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz`);
+the npm registry carries `@origozero/zeromind` 0.8.2 until its publish is
+authorized again (#93). Behind a proxy, calls to the engine on this computer go direct and a host the
+proxy refuses is named with what to allow; on a glibc older than the engine's
+(2.39) it says so before downloading anything. `zero capture` reminds an agent to attach the
+picture to its reply, so the person it works for sees the game. Where the home folder is
+held in memory (a tmpfs), the engine, its library and the games are kept on a disk instead,
+said once (`ZERO_DATA_DIR` chooses the folder). With no account, `zero new` makes the
+world as a guest and starts an engine on this computer live in it, which `zero run`, `zero capture`,
+`zero guide` and `zero publish` (a play link and a claim link) reach; with ZeroMind out of reach it
+starts the engine offline. With an account, it takes a
+machine from install to a running engine on a new world in three commands
+(`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
+`zero guide` and `zero doctor` after it, a default context, engines in the data
+directory pruned to two versions, and `session.json` changed under the engine's
+lock. It provides agent-owned login, managed native installation and launch (kept
 current at every launch, listed by `zero engines` and stopped by `zero close`,
 headless ones stopping after `--idle-minutes` with no call), headless renderer
 diagnostics, world/branch/session selection, requests through the proxy and
@@ -336,7 +532,9 @@ alongside the existing harness integrations. A `zero bash` command that
 finishes within its window is one request to the engine, answered with its
 output and exit status. Operations use ZeroMind's
 hosted MCP endpoint. Native launches require its authorized handoff support;
-streaming and interactive commands require the engine's attached-shell API.
+streaming and interactive commands require the engine's attached-shell API. CPU rendering on a
+Debian/Ubuntu machine without root or sudo uses a Mesa driver the CLI unpacks
+for the user.
 
 ## Development
 
@@ -360,14 +558,14 @@ Four plugin directories read a manifest from the root of this repository:
 | Codex plugins | `.codex-plugin/plugin.json` | `skills/`, `dist-publishing/codex-plugin/.mcp.json` |
 | Cursor Marketplace | `.cursor-plugin/marketplace.json` | the bundle in `dist-publishing/cursor-plugin/` |
 
-Nothing generates these files or the bundles under [`dist-publishing/`](dist-publishing/README.md). `tests/directory-manifests.test.ts` runs in CI and fails when a root manifest and its bundle disagree, when a path one of them names does not resolve, or when a bundle's copy of `skills/` differs from the original.
+Nothing generates these files or the bundles under [`dist-publishing/`](dist-publishing/README.md), except the Zero skill's packages: `dist-publishing/chatgpt-plugin/`, `dist-publishing/grok-plugin/` and `dist-publishing/agents-md/keep-zero.md` are rendered from `agent-skill/zero-engine/SKILL.md`, its logo and `package.json`'s version by `node tools/render-agent-plugins.mjs` (after `npm run build`). `tests/directory-manifests.test.ts` runs in CI and fails when a root manifest and its bundle disagree, when a path one of them names does not resolve, or when a bundle's copy of `skills/` differs from the original; `tests/agent-plugins.test.ts` fails when a rendered file differs from what its source renders.
 
 ## Releasing
 
-1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it.
-2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs.
+1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it, then `npm run build && node tools/render-agent-plugins.mjs` to carry the version into the ChatGPT and Grok Build plugins.
+2. `git tag vX.Y.Z && git push --tags` — the publish workflow runs. It publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version. Beside it, the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`.
 
-Requires the `NPM_TOKEN` secret in repo settings, scoped to the `@origozero` npm org.
+Publishing authenticates with npm trusted publishing when `@origozero/zeromind` and `@origozero/zero` name `OrigoZero/zeromind-plugin`'s `publish.yml` as their trusted publisher, and otherwise with the `NPM_TOKEN` secret, a token that can publish every package of the `@origozero` npm org.
 
 ## Security
 
