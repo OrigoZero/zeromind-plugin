@@ -206,17 +206,17 @@ describe("the ChatGPT plugin", () => {
     expect(CHATGPT_ZIP_ENTRIES).toEqual(["plugin.json", "skills", "assets"]);
   });
 
-  it("is zipped and attached to each release by the Publish workflow, with the Grok entry beside it", () => {
-    const publish = text(".github/workflows/publish.yml");
+  it("is zipped and attached to each release by tools/ci.sh, with the Grok entry beside it", () => {
+    const publish = text("tools/ci.sh");
     expect(publish).toContain("node tools/render-agent-plugins.mjs --check");
     const zip = /\(cd ([^ ]+) && zip -r -X "([^"]+)" ([^)]+)\)/.exec(publish);
-    expect(zip, "publish.yml zips the ChatGPT plugin").not.toBeNull();
+    expect(zip, "tools/ci.sh zips the ChatGPT plugin").not.toBeNull();
     const [, dir, archive, entries] = zip!;
     expect(dir).toBe(CHATGPT_DIR);
-    expect(archive).toBe("$GITHUB_WORKSPACE/zero-engine-chatgpt-plugin-$version.zip");
+    expect(archive).toBe("/work/out/zero-engine-chatgpt-plugin-$version.zip");
     expect(entries.trim().split(/\s+/)).toEqual(CHATGPT_ZIP_ENTRIES);
     expect(publish).toContain(
-      'node tools/render-agent-plugins.mjs --grok-entry "$(git rev-parse HEAD)" > zero-engine-grok-entry.json',
+      'node tools/render-agent-plugins.mjs --grok-entry "$(git rev-parse HEAD)" > /work/out/zero-engine-grok-entry.json',
     );
     // Both the upload to an existing release and the release it creates carry both files.
     const attach = [...publish.matchAll(/gh release (?:upload|create) [^\n]*\\\n[^\n]*/g)];
