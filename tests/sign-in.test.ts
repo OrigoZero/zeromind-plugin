@@ -272,6 +272,7 @@ it.skipIf(!posix || process.getuid?.() === 0)(
     const out = await zero("login");
     expect(out.code).toBe(1);
     expect(out.out).toMatch(/Cannot write in .*config \(EACCES\).*ZEROMIND_CONFIG_DIR/);
+    expect((await zero("sessions")).out).toMatch(/Cannot write in .*config \(EACCES\)/);
     expect(mock.state.installs.size).toBe(1);
   },
   20_000,

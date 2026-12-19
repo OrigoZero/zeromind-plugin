@@ -154,6 +154,16 @@ async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promi
   });
 }
 
+/** Why a file of the CLI's could not be written, and what to change when its folder takes no writes. */
+const unwritable = (path: string, error: unknown): unknown => {
+  const { code } = error as NodeJS.ErrnoException;
+  if (!["EACCES", "EPERM", "EROFS"].includes(code ?? "")) return error;
+  return new Error(
+    `Cannot write in ${dirname(path)} (${code}), where the CLI keeps this computer's ZeroMind sign-in and settings. Make it writable, or set ZEROMIND_CONFIG_DIR to a folder that is.`,
+    { cause: error },
+  );
+};
+
 /**
  * Run `work` while holding the replacement lock of `path`, the lock the engine
  * and the proxy take for every read-modify-replace of the same file. The
@@ -171,10 +181,7 @@ export async function withReplacementLock<T>(
     // Created owner-only, as the engine creates it, before a holder opens it.
     closeSync(openSync(lockPath, "a", 0o600));
   } catch (error) {
-    throw new Error(
-      `Cannot write in ${dirname(path)} (${(error as NodeJS.ErrnoException).code}), where this computer's ZeroMind sign-in is kept. Make it writable, or set ZEROMIND_CONFIG_DIR to a folder that is.`,
-      { cause: error },
-    );
+    throw unwritable(path, error);
   }
   const holders = options.holders ?? lockHolders();
   let held: Held | undefined;
@@ -206,9 +213,9 @@ export async function withReplacementLock<T>(
 
 /** Replace `path` with `contents` in one step, readable by its owner alone. */
 export function writeAtomicOwnerOnly(path: string, contents: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(temporary, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(temporary, path);
   } catch (error) {
@@ -217,6 +224,6 @@ export function writeAtomicOwnerOnly(path: string, contents: string): void {
     } catch {
       /* The write's own error names the failure. */
     }
-    throw error;
+    throw unwritable(path, error);
   }
 }
