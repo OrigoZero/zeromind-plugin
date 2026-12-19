@@ -94,6 +94,28 @@ describe("config: the engine's session cache", () => {
     }, { holders: perl });
   });
 
+  it("tries the next holder when one cannot run here, and calls only a held lock held", async () => {
+    const { lockHolders, withReplacementLock } = await import("../src/replacement-lock.js");
+    if (!hasFlock) return;
+    const blocked = join(process.env.ZEROMIND_CONFIG_DIR!, "blocked");
+    writeFileSync(blocked, "", { mode: 0o600 });
+    const node = process.execPath;
+    const cannot = [
+      { program: blocked, args: [] },
+      // PowerShell where a policy holds it to its constrained language, slow to say so.
+      { program: node, args: ["-e", "setTimeout(() => process.exit(1), 1200)"] },
+    ];
+    const took = await withReplacementLock(cachePath(), () => "took it", {
+      waitMs: 1000,
+      holders: [...cannot, ...lockHolders("linux")],
+    });
+    expect(took).toBe("took it");
+    const windows = lockHolders("win32");
+    expect(windows.map((h) => h.program)).toEqual([
+      expect.stringMatching(/^[A-Z]:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i),
+    ]);
+  });
+
   it("names every holder it tried when none can run", async () => {
     const { withReplacementLock } = await import("../src/replacement-lock.js");
     await expect(
