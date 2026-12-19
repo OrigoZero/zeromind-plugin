@@ -6,7 +6,9 @@
 // for the main agent), and the hook writes it over whatever the model put
 // there: a subagent's id, and no name for the main agent. A builder that
 // named its own call "reviewer" recorded a review of its own work as another
-// agent's. The hook decides nothing about whether the call may run.
+// agent's. ZeroMind's own tools (`world.*`, `session.*`, `zeromind.*`) run
+// outside an engine and take no such name, so a call of one carries none. The
+// hook decides nothing about whether the call may run.
 
 import { pathToFileURL } from "node:url";
 
@@ -16,9 +18,15 @@ function agentName(id) {
   return String(id).toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 32);
 }
 
+/** Whether `tool`, as Claude Code names it, is served by ZeroMind itself rather than by the engine. */
+function servedByZeroMind(tool) {
+  return /^mcp__(plugin_zeromind_)?zeromind__(world|session|zeromind)[._]/.test(String(tool ?? ""));
+}
+
 export function stamp(input) {
   const { as: _stated, ...call } = input.tool_input ?? {};
-  const agent = typeof input.agent_id === "string" && input.agent_id !== "" ? input.agent_id : null;
+  const named = typeof input.agent_id === "string" && input.agent_id !== "";
+  const agent = named && !servedByZeroMind(input.tool_name) ? input.agent_id : null;
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-// @ts-ignore: a plain ES module the hook runs as it is
+// @ts-expect-error: a plain ES module the hook runs as it is
 import { stamp } from "../hooks/stamp.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/stamp.mjs", import.meta.url));
@@ -26,6 +26,19 @@ describe("the subagent stamp", () => {
   it("an id outside the name alphabet becomes a valid name", () => {
     const out = stamp({ agent_id: "Agent/ID.With:Chars", tool_input: {} });
     expect(out.hookSpecificOutput.updatedInput.as).toBe("agent-id-with-chars");
+  });
+
+  it("a call of ZeroMind's own tools carries no name, and one of the engine's does", () => {
+    for (const server of ["mcp__zeromind__", "mcp__plugin_zeromind_zeromind__"]) {
+      for (const tool of ["world_connect", "world.list", "session_list", "zeromind_search"]) {
+        const out = stamp({ tool_name: server + tool, agent_id: "a1", tool_input: { q: "x", as: "reviewer" } });
+        expect(out.hookSpecificOutput.updatedInput, server + tool).toEqual({ q: "x" });
+      }
+      for (const tool of ["execute", "edit_world_metadata", "set_world_cover", "tool_exec"]) {
+        const out = stamp({ tool_name: server + tool, agent_id: "a1", tool_input: { as: "reviewer" } });
+        expect(out.hookSpecificOutput.updatedInput, server + tool).toEqual({ as: "a1" });
+      }
+    }
   });
 
   it("decides nothing about whether the call may run", () => {
