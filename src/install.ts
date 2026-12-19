@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { installSecret, loadCache, updateCache, type SessionCache } from "./config.js";
+import { installSecret, loadCache, reviseCache, type SessionCache } from "./config.js";
 import { registerInstall } from "./zeromind-client.js";
 
 /** The machine's one install: reused when the cache holds one, registered otherwise. */
@@ -15,12 +15,19 @@ export const ensureRegistered = async (opts: { installName: string }): Promise<S
     install_name: opts.installName,
     public_key: pubPem,
   });
-  const patch: Partial<SessionCache> = {
-    install_id,
-    install_secret,
-    install_private_key: privPem,
-    install_name: opts.installName,
-  };
-  if (!existing?.session_token) patch.session_token = install_secret;
-  return updateCache(patch);
+  // The registration is a network call made outside the lock; the file is read
+  // again under it, so an install the engine or the proxy registered meanwhile
+  // is kept and this one is left unused.
+  const written = await reviseCache((current) => {
+    if (current?.install_id && installSecret(current)) return undefined;
+    return {
+      ...(current ?? {}),
+      install_id,
+      install_secret,
+      install_private_key: privPem,
+      install_name: opts.installName,
+      ...(current?.session_token ? {} : { session_token: install_secret }),
+    };
+  });
+  return { ...written, install_secret: installSecret(written) };
 };

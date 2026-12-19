@@ -1,11 +1,86 @@
 #!/usr/bin/env node
-// `zeromind` — links this machine to ZeroMind once, writes the `/mcp` server
-// entry into an agent harness's own config, uploads local files into a world,
-// and opens a world here on this machine. Every tool an agent then uses comes
-// from https://origozero.ai/mcp; nothing runs here.
+// `zero` and `zeromind` connect shell callers and agent harnesses to hosted
+// ZeroMind, and open worlds and transfer files from this machine.
 const argv = process.argv.slice(2);
 const command = argv[0];
 const run = async (): Promise<void> => {
+  // Every request goes through the proxy and trusts the authorities the
+  // environment names.
+  const { useEnvironmentNetwork } = await import("./network.js");
+  useEnvironmentNetwork();
+  if (command === "--version" || command === "-v") {
+    const { VERSION } = await import("./package-version.js");
+    process.stdout.write(VERSION + "\n");
+    return;
+  }
+  // The skill is text in the package: printing it touches no data folder.
+  if (command === "agent") {
+    const { runAgentCli } = await import("./agent-skill.js");
+    runAgentCli(argv.slice(1), (text) => process.stdout.write(text));
+    return;
+  }
+  // A home folder held in memory keeps neither the engine nor the games: they go to a disk.
+  const { useDurableDataRoot } = await import("./durable-dirs.js");
+  const { cacheDir, defaultDataDir } = await import("./config.js");
+  useDurableDataRoot(defaultDataDir(), cacheDir(), (line) => process.stderr.write(line + "\n"));
+  if (command === "engine") {
+    const { runEngineCli } = await import("./engine-install.js");
+    await runEngineCli(argv.slice(1));
+    return;
+  }
+  if (command === "update") {
+    const { runUpdateCli } = await import("./engine-install.js");
+    await runUpdateCli(argv.slice(1));
+    return;
+  }
+  if (command === "doctor") {
+    const { runDoctorCli } = await import("./cli-doctor.js");
+    await runDoctorCli(argv.slice(1));
+    return;
+  }
+  if (command === "bash-env") {
+    const { runBashEnvCli } = await import("./bash-env.js");
+    runBashEnvCli(argv.slice(1));
+    return;
+  }
+  if (
+    !command ||
+    [
+      "--help",
+      "-h",
+      "--context",
+      "--engine",
+      "login",
+      "whoami",
+      "logout",
+      "sessions",
+      "connect",
+      "disconnect",
+      "tools",
+      "call",
+      "bash",
+      "open",
+      "engines",
+      "close",
+      "new",
+      "run",
+      "capture",
+      "publish",
+      "export",
+      "guide",
+      "play",
+      "edit",
+      "input",
+      "record",
+      "logs",
+      "status",
+      "mcp",
+    ].includes(command)
+  ) {
+    const { runRemoteCli } = await import("./cli-remote.js");
+    await runRemoteCli(argv);
+    return;
+  }
   if (command === "install") {
     const { runInstallCli } = await import("./cli-install.js");
     await runInstallCli(argv.slice(1));
@@ -16,13 +91,17 @@ const run = async (): Promise<void> => {
     await runUploadCli(argv.slice(1));
     return;
   }
-  if (command === "open") {
-    const { runOpenCli } = await import("./cli-open.js");
-    await runOpenCli(argv.slice(1));
+  if (command === "preview") {
+    const { runPreviewCli } = await import("./cli-preview.js");
+    await runPreviewCli(argv.slice(1));
     return;
   }
-  const { runLinkCli } = await import("./cli-link.js");
-  await runLinkCli(argv);
+  if (["link", "unlink"].includes(command)) {
+    const { runLinkCli } = await import("./cli-link.js");
+    await runLinkCli(argv);
+    return;
+  }
+  throw new Error(`Unknown command: ${command}. Run zero --help.`);
 };
 // A failure is reported and the exit code set, never `process.exit()`: on
 // Windows, exiting the process while a socket is still closing aborts it with

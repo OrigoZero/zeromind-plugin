@@ -42,9 +42,9 @@ const useHome = (dir: string): void => {
 describe("cli-install: per-harness full native install", () => {
   // The installer writes this machine's own install secret into each
   // harness's config, so every test runs against a linked cache of its own.
-  beforeEach(() => {
+  beforeEach(async () => {
     process.env.ZEROMIND_CONFIG_DIR = newTmp();
-    updateCache({ install_id: "inst_test", install_secret: "ins_sec_test" });
+    await updateCache({ install_id: "inst_test", install_secret: "ins_sec_test" });
   });
 
   it("lists every harness with at least one scope, a channel, and steps", () => {

@@ -1,0 +1,206 @@
+// The lock every writer of a shared file takes from its read to its
+// replacement, the same lock the Zero engine and its development proxy take
+// (`zero_fs::atomic::lock_replacements`): an exclusive advisory lock on
+// `.<name>.lock` beside the file, `flock(2)` on Linux and macOS and
+// `LockFileEx` over the whole file on Windows. Node has no file-lock call, so a
+// small system program holds the lock for the CLI while it writes: `flock`
+// (util-linux) or `perl` on Linux and macOS, PowerShell on Windows. The holder
+// reads its stdin until it closes, so the lock is released when the CLI is
+// done or exits.
+
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+/** How long a writer waits for another writer to release the lock, as the engine waits. */
+export const REPLACEMENT_LOCK_WAIT_MS = 10_000;
+
+/** The lock file beside `path` that every writer of `path` locks. */
+export const replacementLockPath = (path: string): string =>
+  join(dirname(path), `.${basename(path)}.lock`);
+
+/** A program that takes the lock named by `ZERO_LOCK_PATH`, prints `locked`, and holds it until stdin closes. */
+export type LockHolder = { program: string; args: string[] };
+
+const PERL_HOLDER = [
+  "use Fcntl qw(:flock O_RDWR O_CREAT);",
+  'sysopen(my $f, $ENV{ZERO_LOCK_PATH}, O_RDWR|O_CREAT, 0600) or die "$!\\n";',
+  "my $end = time + $ENV{ZERO_LOCK_WAIT};",
+  "until (flock($f, LOCK_EX|LOCK_NB)) { exit 75 if time > $end; select(undef, undef, undef, 0.02); }",
+  '$| = 1; print "locked\\n";',
+  "1 while sysread(STDIN, my $b, 4096);",
+].join(" ");
+
+const POWERSHELL_HOLDER = [
+  "$ErrorActionPreference = 'Stop';",
+  "$end = (Get-Date).AddSeconds([double]$env:ZERO_LOCK_WAIT);",
+  "$f = [System.IO.File]::Open($env:ZERO_LOCK_PATH, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]'ReadWrite, Delete');",
+  "while ($true) { try { $f.Lock(0, [long]::MaxValue); break } catch [System.IO.IOException] { if ((Get-Date) -gt $end) { exit 75 }; Start-Sleep -Milliseconds 20 } }",
+  "[Console]::Out.WriteLine('locked'); [Console]::Out.Flush();",
+  "$null = [Console]::In.ReadToEnd();",
+].join(" ");
+
+/** The holders tried in order on `platform`. */
+export function lockHolders(platform: NodeJS.Platform = process.platform): LockHolder[] {
+  if (platform === "win32")
+    return [
+      {
+        program: "powershell.exe",
+        args: ["-NoProfile", "-NonInteractive", "-Command", POWERSHELL_HOLDER],
+      },
+    ];
+  return [
+    {
+      program: "flock",
+      args: [
+        "-x",
+        "-w",
+        "$ZERO_LOCK_WAIT",
+        "$ZERO_LOCK_PATH",
+        "-c",
+        "echo locked; exec cat >/dev/null",
+      ],
+    },
+    { program: "perl", args: ["-e", PERL_HOLDER] },
+  ];
+}
+
+type Held = { release: () => Promise<void> };
+
+/**
+ * Start `holder` and wait until it holds the lock. Answers why it could not
+ * when it stopped at once (a program missing here, or one without these
+ * options), and throws when the lock stayed held for the whole wait.
+ */
+async function hold(holder: LockHolder, lockPath: string, waitMs: number): Promise<Held | string> {
+  const env = {
+    ...process.env,
+    ZERO_LOCK_PATH: lockPath,
+    ZERO_LOCK_WAIT: String(Math.max(1, Math.ceil(waitMs / 1000))),
+  };
+  // `flock` takes its file and its wait as arguments; they are named in the environment for every holder.
+  const args = holder.args.map((a) =>
+    a === "$ZERO_LOCK_PATH" ? lockPath : a === "$ZERO_LOCK_WAIT" ? env.ZERO_LOCK_WAIT : a,
+  );
+  const started = Date.now();
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(holder.program, args, { env, windowsHide: true, stdio: "pipe" });
+  } catch (error) {
+    return `${holder.program}: ${(error as Error).message}`;
+  }
+  return new Promise<Held | string>((resolve, reject) => {
+    let output = "";
+    let errors = "";
+    let settled = false;
+    const exited = new Promise<void>((done) => child.once("close", () => done()));
+    const settle = (value: Held | string | Error) => {
+      if (settled) return;
+      settled = true;
+      if (value instanceof Error) reject(value);
+      else resolve(value);
+    };
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      // A program this system does not have: the next holder is tried.
+      settle(error.code === "ENOENT" ? `${holder.program} is not installed` : error);
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (text: string) => {
+      errors += text;
+    });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (text: string) => {
+      output += text;
+      if (output.includes("locked"))
+        settle({
+          release: async () => {
+            // A holder that already exited released the lock with it; its closed pipe is not an error.
+            child.stdin.on("error", () => undefined);
+            child.stdin.end();
+            await exited;
+          },
+        });
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      // A holder that gave up after the whole wait found the lock held; one that
+      // stopped at once could not run here (a program without these options).
+      if (Date.now() - started >= waitMs || code === 75)
+        settle(
+          new Error(
+            `${lockPath} is held by another writer and was not released within ${waitMs} ms`,
+          ),
+        );
+      else settle(`${holder.program} stopped (${code}): ${errors.trim() || "no output"}`);
+    });
+  });
+}
+
+/**
+ * Run `work` while holding the replacement lock of `path`, the lock the engine
+ * and the proxy take for every read-modify-replace of the same file. The
+ * directory of `path` is created when missing.
+ */
+export async function withReplacementLock<T>(
+  path: string,
+  work: () => T | Promise<T>,
+  options: { waitMs?: number; holders?: LockHolder[] } = {},
+): Promise<T> {
+  const waitMs = options.waitMs ?? REPLACEMENT_LOCK_WAIT_MS;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lockPath = replacementLockPath(path);
+  // Created owner-only, as the engine creates it, before a holder opens it.
+  closeSync(openSync(lockPath, "a", 0o600));
+  const holders = options.holders ?? lockHolders();
+  let held: Held | undefined;
+  const reasons: string[] = [];
+  for (const holder of holders) {
+    const outcome = await hold(holder, lockPath, waitMs);
+    if (typeof outcome !== "string") {
+      held = outcome;
+      break;
+    }
+    reasons.push(outcome);
+  }
+  if (!held)
+    throw new Error(
+      `No program here could hold the lock on ${lockPath} (${reasons.join("; ")}). Install ${holders
+        .map((h) => h.program)
+        .join(" or ")}.`,
+    );
+  try {
+    // Each holder stamps the lock as it takes it, so a writer waiting in
+    // another process sees the lock change hands.
+    const now = new Date();
+    utimesSync(lockPath, now, now);
+    return await work();
+  } finally {
+    await held.release();
+  }
+}
+
+/** Replace `path` with `contents` in one step, readable by its owner alone. */
+export function writeAtomicOwnerOnly(path: string, contents: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      /* The write's own error names the failure. */
+    }
+    throw error;
+  }
+}

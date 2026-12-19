@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "zero": {
+      "command": "zero",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

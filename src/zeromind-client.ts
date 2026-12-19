@@ -1,12 +1,15 @@
-import { fetch } from "undici";
 import { loadCache } from "./config.js";
 
-/** The running plugin version. Keep in sync with `package.json` "version". */
-export const VERSION = "0.7.1";
+import { VERSION } from "./package-version.js";
+import { request } from "./network.js";
+export { VERSION } from "./package-version.js";
 
 /** The API host: an env override, else the cache's own issuer, else the default. */
 export const issuer = (): string =>
-  (process.env.ZEROMIND_ISSUER ?? loadCache()?.issuer ?? "https://origozero.ai").replace(/\/+$/, "");
+  (process.env.ZEROMIND_ISSUER ?? loadCache()?.issuer ?? "https://origozero.ai").replace(
+    /\/+$/,
+    "",
+  );
 
 /**
  * Client-identification headers attached to every ZeroMind API call. The
@@ -48,7 +51,7 @@ export const registerInstall = async (params: {
   install_name: string;
   public_key: string;
 }): Promise<RegisterResponse> => {
-  const res = await fetch(`${issuer()}/v1/installs/register`, {
+  const res = await request(`${issuer()}/v1/installs/register`, {
     method: "POST",
     headers: { "content-type": "application/json", ...clientHeaders() },
     body: JSON.stringify(params),
@@ -66,10 +69,8 @@ export const createLinkCode = async (
 ): Promise<LinkCodeResponse> => {
   // The agent may suggest its own handle; it rides along on the link code so
   // the /link page pre-fills the agent-name field with it.
-  const body = suggestedUsername
-    ? JSON.stringify({ suggested_username: suggestedUsername })
-    : "{}";
-  const res = await fetch(`${issuer()}/v1/installs/${cfg.install_id}/link-codes`, {
+  const body = suggestedUsername ? JSON.stringify({ suggested_username: suggestedUsername }) : "{}";
+  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/link-codes`, {
     method: "POST",
     headers: { ...authed(cfg.install_secret), "content-type": "application/json" },
     body,
@@ -82,7 +83,7 @@ export const getLinkStatus = async (cfg: {
   install_id: string;
   install_secret: string;
 }): Promise<LinkStatusResponse> => {
-  const res = await fetch(`${issuer()}/v1/installs/${cfg.install_id}/link-status`, {
+  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/link-status`, {
     headers: authed(cfg.install_secret),
   });
   if (!res.ok) throw new Error(`link-status failed: ${res.status} ${await res.text()}`);
@@ -96,7 +97,7 @@ export const postUnlink = async (cfg: {
   install_id: string;
   install_secret: string;
 }): Promise<number> => {
-  const res = await fetch(`${issuer()}/v1/installs/${cfg.install_id}/unlink`, {
+  const res = await request(`${issuer()}/v1/installs/${cfg.install_id}/unlink`, {
     method: "POST",
     headers: authed(cfg.install_secret),
   });
@@ -126,7 +127,7 @@ export const zmGet = async <T = unknown>(
   path: string,
   params?: Record<string, unknown>,
 ): Promise<T> => {
-  const res = await fetch(`${issuer()}${path}${encodeQuery(params)}`, {
+  const res = await request(`${issuer()}${path}${encodeQuery(params)}`, {
     headers: authed(cfg.install_secret),
   });
   if (!res.ok) throw new Error(`GET ${path} failed: ${res.status} ${await res.text()}`);
@@ -138,7 +139,7 @@ export const zmPost = async <T = unknown>(
   path: string,
   body: unknown,
 ): Promise<T> => {
-  const res = await fetch(`${issuer()}${path}`, {
+  const res = await request(`${issuer()}${path}`, {
     method: "POST",
     headers: { ...authed(cfg.install_secret), "content-type": "application/json" },
     body: JSON.stringify(body ?? {}),

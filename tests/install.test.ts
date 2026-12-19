@@ -26,7 +26,7 @@ describe("install registration", () => {
   });
 
   it("registers once and keeps an operator session token that is already there", async () => {
-    updateCache({ session_token: "ses_human" });
+    await updateCache({ session_token: "ses_human" });
     const first = await ensureRegistered({ installName: "zero-engine" });
     expect(first.install_secret?.startsWith("ins_sec_")).toBe(true);
     expect(loadCache()?.session_token).toBe("ses_human");
@@ -37,6 +37,19 @@ describe("install registration", () => {
   it("seeds the session token with the install secret when the cache holds none", async () => {
     const c = await ensureRegistered({ installName: "zero-engine" });
     expect(loadCache()?.session_token).toBe(c.install_secret);
+  });
+
+  it("keeps an install another process registered while this one was registering", async () => {
+    // The engine links the machine during this CLI's registration call.
+    const pending = ensureRegistered({ installName: "zero-cli" });
+    await updateCache({ install_id: "inst_engine", install_secret: "ins_sec_engine", session_token: "ses_engine" });
+    const answered = await pending;
+    expect(answered.install_id).toBe("inst_engine");
+    expect(loadCache()).toMatchObject({
+      install_id: "inst_engine",
+      install_secret: "ins_sec_engine",
+      session_token: "ses_engine",
+    });
   });
 
   it("uses a machine-neutral install_name (no hostname leak)", async () => {

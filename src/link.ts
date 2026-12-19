@@ -47,6 +47,6 @@ export const unlink = async (cache: SessionCache): Promise<UnlinkOutcome> => {
       `ZeroMind answered ${status}; this machine's link is untouched — run \`zeromind unlink\` again once ZeroMind is reachable`,
     );
   }
-  clearInstall();
+  await clearInstall();
   return status < 300 ? "revoked" : "already-revoked";
 };

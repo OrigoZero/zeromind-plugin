@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "zero-engine",
+  "version": "0.9.15",
+  "description": "Make, play and share 3D games with Zero Engine from your computer's shell: the agent installs the zero command, builds the game in Luau, shows a picture and shares a link that plays on a phone with no account.",
+  "author": {
+    "name": "OrigoZero",
+    "url": "https://origozero.ai"
+  },
+  "homepage": "https://origozero.ai/agents",
+  "repository": "https://github.com/OrigoZero/zeromind-plugin",
+  "license": "MIT",
+  "keywords": [
+    "zero-engine",
+    "origozero",
+    "game-engine",
+    "3d",
+    "games",
+    "luau"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Zero Engine",
+        "shortDescription": "Make 3D games you can share",
+        "longDescription": "Zero Engine is a 3D game engine an agent drives from a shell. With this plugin, ask for a game in one line, for example \"Make a game with Zero Engine: a marble that rolls through a maze\", and the agent builds it on its own computer.\n\nThe plugin's skill teaches the agent the whole path: install the zero command (Node.js 20 or newer, no root, no account, no GPU), start an engine, write the game in Luau, play it and capture a picture to show you, then publish it. You get a play link that opens in a browser, on a phone too, with no account, and a claim link that keeps the game in your own ZeroMind account.\n\nIt works where the agent has a computer with a shell and network access, such as a dot's computer. The engine renders on the CPU when there is no GPU, so the first picture takes about a minute. The agent builds the game itself with the zero command.",
+        "developerName": "OrigoZero",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Make games",
+          "Capture pictures",
+          "Share play links"
+        ],
+        "websiteURL": "https://origozero.ai",
+        "supportURL": "https://github.com/OrigoZero/zeromind-plugin/issues",
+        "privacyPolicyURL": "https://origozero.ai/privacy",
+        "termsOfServiceURL": "https://origozero.ai/terms",
+        "defaultPrompt": [
+          "Make a game with Zero Engine: a marble that rolls through a maze",
+          "Make a game with Zero Engine: dodge the falling blocks, playable on a phone",
+          "Make a game with Zero Engine: a tiny racing game on a desert track"
+        ],
+        "brandColor": "#15131C",
+        "composerIcon": "./assets/logo.png",
+        "logo": "./assets/logo.png"
+      },
+      "publication": {
+        "release_notes": "Zero Engine 0.9.15: the skill for making, playing and sharing games with the zero command."
+      }
+    }
+  }
+}
