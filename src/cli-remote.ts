@@ -67,6 +67,9 @@ zero --context <agent> open <world> --play --headless [--scenario <name>]
   --report <file>                        write the report to this file instead of printing it
   --keep                                 leave the player running after the report
 zero open <folder> | "<game>"            start the engine of a game zero new made on this computer again
+zero open <path on the World Drive>      open the world the path is in, on the branch folder the path is in
+                                         (the world folder, a branch folder, or any file or folder below one);
+                                         takes the flags of zero open <world>
 zero engines                             list the engines that run on this computer, and the local ones that stopped
 zero close                               stop the engine that runs on this computer (several running:
                                          zero --engine <name> close), and this context's engines in ZeroMind
@@ -372,6 +375,11 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       }
       const { parseWorldReference, runOpenCli } = await import("./cli-open.js");
       const { openLocalGame, localOpenTarget } = await import("./cli-reopen.js");
+      // A path inside a World Drive world names that world and branch; it is
+      // checked before a folder is taken for a game made on this computer.
+      const { driveOpenArgs } = await import("./drive-world.js");
+      const driven = driveOpenArgs(args);
+      if (driven) args.splice(0, args.length, ...driven);
       const target = localOpenTarget(args);
       if (target !== undefined) {
         const log = (line: string) => process.stderr.write(line + "\n");
