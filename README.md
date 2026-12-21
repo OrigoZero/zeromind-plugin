@@ -50,7 +50,10 @@ dot), the engine installed once keeps working:
   branch folder; a `--play` with one of those opens that branch. A world on another runtime than
   Zero, or in another ZeroMind than the one the CLI is signed in to, is refused;
   so is a `--branch` that differs from the path's branch folder. Branch folder
-  names match without regard to case on Windows and macOS.
+  names match without regard to case on Windows and macOS. The drive's root
+  (its `.zeromind-drive.json`) and the runtime folders are no world and no game
+  folder: `zero open` refuses them, and `zero new` never keeps a game inside the
+  drive.
 - `zero update` installs the newest engine in place of the installed one and
   names the engines still running on the older version. `zero engine list` shows
   the installed versions, their sizes and the engines running from each; an
