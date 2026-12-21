@@ -4,6 +4,7 @@
 // it is live there as this computer's guest.
 
 import { existsSync } from "node:fs";
+import { assertOutsideDrive } from "./drive-world.js";
 import { resolve } from "node:path";
 import { folderGame, gameInFolder, gameNamed, namesFolder, type LocalGame } from "./local-games.js";
 
@@ -107,6 +108,8 @@ export async function openLocalGame(
 ): Promise<{ result: Record<string, unknown>; next?: string }> {
   const options = parseLocalOpen(args, target);
   const game = resolveLocalGame(target);
+  // A World Drive holds worlds; its folders are never a game's.
+  if (game.dir) assertOutsideDrive(game.dir);
   const { localEngineNamed, engineFlag } = await import("./local-engine.js");
   const running = localEngineNamed(game.name);
   if (running)

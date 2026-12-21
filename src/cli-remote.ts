@@ -71,7 +71,9 @@ zero open <path on the World Drive>      open the world the path is in, on the b
                                          (the world folder or a file in it: the default branch; a branch folder
                                          or anything below one: that branch). --dry-run, and a --play without
                                          --headless, --scenario or --bin, open the default branch only: they
-                                         take the world folder and are refused with a branch folder
+                                         take the world folder and are refused with a branch folder.
+                                         The drive's root and its runtime folders are no world: zero open and
+                                         zero new refuse them
 zero engines                             list the engines that run on this computer, and the local ones that stopped
 zero close                               stop the engine that runs on this computer (several running:
                                          zero --engine <name> close), and this context's engines in ZeroMind

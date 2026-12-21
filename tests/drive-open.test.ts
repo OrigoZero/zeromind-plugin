@@ -5,10 +5,16 @@
 // prints its target before any engine starts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { posix, win32, join, resolve } from "node:path";
-import { driveOpenArgs, findDriveWorld, realHost, type DriveHost } from "../src/drive-world";
+import {
+  assertOutsideDrive,
+  driveOpenArgs,
+  findDriveWorld,
+  realHost,
+  type DriveHost,
+} from "../src/drive-world";
 import { localOpenTarget } from "../src/cli-reopen";
 
 const CLI = resolve("dist/index.js");
@@ -618,6 +624,227 @@ describe("what zero open <path> checks and when", () => {
   });
 });
 
+const DRIVE_MARKER_TEXT = (issuer = SIGNED_IN) =>
+  JSON.stringify({ kind: "zeromind-drive", issuer });
+
+/** The mount's root, whose `.zeromind-drive.json` the drive writes. */
+function driveRoot(markerText = DRIVE_MARKER_TEXT()): string {
+  const root = join(dir, "Zero");
+  mkdirSync(join(root, "zero"), { recursive: true });
+  writeFileSync(join(root, ".zeromind-drive.json"), markerText);
+  return root;
+}
+
+describe("the root of the drive, and any folder above the worlds", () => {
+  const refused = /is a World Drive, not a world/;
+
+  it("is refused for the root and the runtime folder, naming the root and where a world is", () => {
+    const root = driveRoot();
+    for (const path of [root, join(root, "zero")]) {
+      let message = "";
+      try {
+        driveOpenArgs([path, "--headless"], SIGNED_IN);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(refused);
+      expect(message).toContain(root);
+      expect(message).toContain(join(root, "<runtime>", "<world>"));
+      expect(message).toContain(join(root, "<runtime>", "*", "WORLD.txt"));
+    }
+  });
+
+  it("is refused in every form zero open takes the path: --world, flags before it, a missing path", () => {
+    const root = driveRoot();
+    expect(() => driveOpenArgs(["--world", root], SIGNED_IN)).toThrow(refused);
+    expect(() => driveOpenArgs(["--width", "640", root, "--native"], SIGNED_IN)).toThrow(refused);
+    expect(() => driveOpenArgs([join(root, "zero", "Nothing Here")], SIGNED_IN)).toThrow(refused);
+    expect(() => driveOpenArgs([root, "--play", "--dry-run"], SIGNED_IN)).toThrow(refused);
+  });
+
+  it("leaves a world of the drive to the world flow, the world's marker coming first", () => {
+    const root = driveRoot();
+    // The tree's world folder is below the root.
+    expect(world.startsWith(root)).toBe(true);
+    expect(driveOpenArgs([world], SIGNED_IN)).toEqual([GUID]);
+  });
+
+  it("applies the issuer rule: a root of another ZeroMind is refused, naming both", () => {
+    const root = driveRoot(DRIVE_MARKER_TEXT("https://staging.example.com"));
+    expect(() => driveOpenArgs([root], SIGNED_IN)).toThrow(
+      /World Drive of https:\/\/staging\.example\.com; this CLI is signed in to https:\/\/origozero\.ai/,
+    );
+    driveRoot();
+    expect(() => driveOpenArgs([root], "https://origozero.ai/")).toThrow(refused);
+  });
+
+  it("is refused too when the marker is damaged, and still names the root", () => {
+    const root = driveRoot('{"kind":"other"}');
+    expect(() => driveOpenArgs([root], SIGNED_IN)).toThrow(/does not name a World Drive/);
+    expect(() =>
+      driveOpenArgs([root], () => {
+        throw new Error("session");
+      }),
+    ).toThrow(/does not name/);
+  });
+
+  it("is refused without reading the signed-in ZeroMind when the marker is the drive's own", () => {
+    const root = driveRoot();
+    expect(() =>
+      driveOpenArgs([root], () => {
+        throw new Error("session file damaged");
+      }),
+    ).toThrow(refused);
+  });
+
+  describe("as Windows, UNC and macOS write it", () => {
+    const winRoot = "D:\\Zero";
+    const winDrive = (root: string, cwd = "C:\\work") =>
+      fakeHost(
+        "win32",
+        win32,
+        {
+          files: {
+            [`${root}\\.zeromind-drive.json`]: DRIVE_MARKER_TEXT(),
+            [`${root}\\zero\\Cave Diver\\.zeromind-world.json`]: marker(),
+          },
+          dirs: [
+            root,
+            `${root}\\zero`,
+            `${root}\\zero\\Cave Diver`,
+            `${root}\\zero\\Cave Diver\\main`,
+          ],
+        },
+        cwd,
+      );
+
+    it("refuses the drive root, a drive letter alone, the runtime folder and a trailing backslash", () => {
+      const host = winDrive(winRoot);
+      for (const path of [
+        "D:\\Zero",
+        "D:\\Zero\\",
+        "D:/Zero",
+        "d:\\zero",
+        "D:\\Zero\\zero",
+        "D:\\Zero\\zero\\",
+      ])
+        expect(() => driveOpenArgs([path], SIGNED_IN, host)).toThrow(
+          /is a World Drive, not a world/,
+        );
+    });
+
+    it("names the root with backslashes", () => {
+      const host = winDrive(winRoot);
+      expect(() => driveOpenArgs(["D:\\Zero\\zero"], SIGNED_IN, host)).toThrow(
+        /D:\\Zero\\<runtime>\\<world>[\s\S]*D:\\Zero\\<runtime>\\\*\\WORLD\.txt/,
+      );
+    });
+
+    it("refuses a drive that is a whole volume (D:\\ holds the marker)", () => {
+      const host = fakeHost(
+        "win32",
+        win32,
+        { files: { "D:\\.zeromind-drive.json": DRIVE_MARKER_TEXT() }, dirs: ["D:\\", "D:\\zero"] },
+        "C:\\work",
+      );
+      expect(() => driveOpenArgs(["D:\\zero"], SIGNED_IN, host)).toThrow(/is a World Drive/);
+      expect(() => driveOpenArgs(["D:\\"], SIGNED_IN, host)).toThrow(/is a World Drive/);
+    });
+
+    it("refuses a UNC root and a path from a working folder at the root", () => {
+      const unc = "\\\\server\\share\\Zero";
+      expect(() => driveOpenArgs([`${unc}\\zero`], SIGNED_IN, winDrive(unc))).toThrow(
+        /is a World Drive/,
+      );
+      const host = winDrive(winRoot, winRoot);
+      expect(() => driveOpenArgs([".\\zero"], SIGNED_IN, host)).toThrow(/is a World Drive/);
+      expect(() =>
+        driveOpenArgs(["..\\Zero"], SIGNED_IN, winDrive(winRoot, "D:\\Zero\\zero")),
+      ).toThrow(/is a World Drive/);
+    });
+
+    it("keeps opening a world below the root", () => {
+      expect(
+        driveOpenArgs(["D:\\Zero\\zero\\Cave Diver\\main"], SIGNED_IN, winDrive(winRoot)),
+      ).toEqual([GUID, "--branch", "main"]);
+    });
+
+    it("refuses on macOS paths with case differences", () => {
+      const host = fakeHost(
+        "darwin",
+        posix,
+        {
+          files: { "/Volumes/Zero/.zeromind-drive.json": DRIVE_MARKER_TEXT() },
+          dirs: ["/Volumes/Zero", "/Volumes/Zero/zero"],
+        },
+        "/work",
+      );
+      expect(() => driveOpenArgs(["/volumes/zero/ZERO"], SIGNED_IN, host)).toThrow(
+        /is a World Drive/,
+      );
+    });
+  });
+
+  it("reads only the markers of the path's ancestors, and lists nothing", () => {
+    const read: string[] = [];
+    const base = fakeHost(
+      "linux",
+      posix,
+      {
+        files: { "/mnt/drive/.zeromind-drive.json": DRIVE_MARKER_TEXT() },
+        dirs: ["/mnt/drive", "/mnt/drive/zero", "/mnt/drive/zero/some world"],
+      },
+      "/work",
+    );
+    const host = { ...base, readText: (f: string) => (read.push(f), base.readText(f)) };
+    expect(() => driveOpenArgs(["/mnt/drive/zero/some world"], SIGNED_IN, host)).toThrow(
+      /is a World Drive/,
+    );
+    const names = new Set(read.map((f) => posix.basename(f)));
+    expect([...names].sort()).toEqual([".zeromind-drive.json", ".zeromind-world.json"]);
+    for (const f of read)
+      expect("/mnt/drive/zero/some world".startsWith(posix.dirname(f))).toBe(true);
+  });
+});
+
+describe("a game kept on this computer", () => {
+  it("is never started inside the drive: not at the root, not in a runtime folder, not in a world", () => {
+    const root = driveRoot();
+    for (const path of [
+      join(root, "game"),
+      join(root, "zero", "game"),
+      join(world, "main", "game"),
+      root,
+      world,
+    ]) {
+      expect(() => assertOutsideDrive(path)).toThrow(/inside a World Drive|is a World Drive/);
+    }
+  });
+
+  it("is made anywhere else, as before", () => {
+    driveRoot();
+    expect(() => assertOutsideDrive(join(dir, "work", "game"))).not.toThrow();
+  });
+
+  it("says where to put it instead", () => {
+    const root = driveRoot();
+    expect(() => assertOutsideDrive(join(root, "game"))).toThrow(
+      /--dir <folder outside the drive>/,
+    );
+  });
+
+  it("takes Windows forms", () => {
+    const host = fakeHost(
+      "win32",
+      win32,
+      { files: { "D:\\Zero\\.zeromind-drive.json": DRIVE_MARKER_TEXT() }, dirs: ["D:\\Zero"] },
+      "C:\\work",
+    );
+    expect(() => assertOutsideDrive("D:\\Zero\\mygame", host)).toThrow(/inside a World Drive/);
+    expect(() => assertOutsideDrive("C:\\work\\mygame", host)).not.toThrow();
+  });
+});
+
 describe("zero open <path> through the CLI", () => {
   let env: NodeJS.ProcessEnv;
   beforeEach(() => {
@@ -635,10 +862,10 @@ describe("zero open <path> through the CLI", () => {
       ZERO_ENGINE_BIN: engine,
     };
   });
-  const zero = (args: string[]) => {
+  const zero = (args: string[], cwd = join(dir, "work")) => {
     const ran = spawnSync(process.execPath, [CLI, ...args], {
       env,
-      cwd: join(dir, "work"),
+      cwd,
       encoding: "utf8",
       timeout: 60_000,
     });
@@ -705,6 +932,29 @@ describe("zero open <path> through the CLI", () => {
     const driven = zero(["open", world]);
     expect(driven.code).toBe(1);
     expect(driven.err).toMatch(/not valid JSON/);
+  });
+
+  it("refuses the root of the drive and its runtime folder, and starts no game there", () => {
+    const root = driveRoot();
+    for (const path of [root, join(root, "zero")]) {
+      const ran = zero(["open", path]);
+      expect(ran.code).toBe(1);
+      expect(ran.err).toMatch(/is a World Drive, not a world/);
+      expect(ran.err).toContain(join(root, "<runtime>", "*", "WORLD.txt"));
+      expect(ran.err).not.toMatch(/game on this computer|Opening/);
+    }
+  });
+
+  it("refuses zero new inside the drive, with --dir or from a working folder in it", () => {
+    const root = driveRoot();
+    const withDir = zero(["new", "Inside", "--offline", "--dir", join(root, "zero", "inside")]);
+    expect(withDir.code).toBe(1);
+    expect(withDir.err).toMatch(/inside a World Drive/);
+    expect(existsSync(join(root, "zero", "inside"))).toBe(false);
+    const fromInside = zero(["new", "Inside", "--offline"], join(root, "zero"));
+    expect(fromInside.code).toBe(1);
+    expect(fromInside.err).toMatch(/inside a World Drive/);
+    expect(existsSync(join(root, "zero", "inside"))).toBe(false);
   });
 
   it("leaves an ordinary nested folder to the local game flow", () => {

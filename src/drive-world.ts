@@ -49,6 +49,9 @@ export const realHost: DriveHost = {
 /** The file the drive writes into each world folder. */
 export const DRIVE_MARKER = ".zeromind-world.json";
 
+/** The file the drive writes into its root. */
+export const DRIVE_ROOT_MARKER = ".zeromind-drive.json";
+
 /** What the marker names about its world. */
 export type DriveMarker = {
   guid: string;
@@ -133,14 +136,49 @@ function readMarker(dir: string, host: DriveHost): DriveMarker | undefined {
   };
 }
 
+/** The ZeroMind the drive root's marker names, when `dir` is a drive root. */
+function readDriveRoot(dir: string, host: DriveHost): { issuer: string } | undefined {
+  const file = host.path.join(dir, DRIVE_ROOT_MARKER);
+  let raw: string;
+  try {
+    raw = host.readText(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return undefined;
+    throw new Error(
+      `${file} cannot be read: ${(error as Error).message}. Check that the World Drive is mounted and readable, then run the command again.`,
+    );
+  }
+  let parsed: { kind?: unknown; issuer?: unknown } | null = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Named below with the other damage.
+  }
+  if (
+    !parsed ||
+    parsed.kind !== "zeromind-drive" ||
+    typeof parsed.issuer !== "string" ||
+    !parsed.issuer
+  )
+    throw new Error(
+      `${file} does not name a World Drive (it needs kind "zeromind-drive" and issuer), and ${dir} is in a World Drive, whose root is not a world or a game folder. ${REWRITTEN}`,
+    );
+  return { issuer: parsed.issuer };
+}
+
+/** What the walk up from a path finds first: the world folder it is in, or the root of the drive. */
+export type DriveHit =
+  | ({ kind: "world" } & DriveLocation)
+  | { kind: "drive"; root: string; issuer: string };
+
 /**
- * The drive world `path` is in: the first folder at or above it that holds the
- * marker. Answers nothing for a path with no marker above it.
+ * The drive folder `path` is in: the first folder at or above it that holds a
+ * world marker (a world) or a drive marker (the root of the drive, above every
+ * world). Answers nothing for a path with neither above it. Reads only the
+ * markers of the path's ancestors.
  */
-export function findDriveWorld(
-  path: string,
-  host: DriveHost = realHost,
-): DriveLocation | undefined {
+export function findDriveHit(path: string, host: DriveHost = realHost): DriveHit | undefined {
   const { path: p } = host;
   const absolute = p.resolve(path);
   let dir = absolute;
@@ -149,12 +187,74 @@ export function findDriveWorld(
     if (marker) {
       const below = p.relative(dir, absolute);
       const branchFolder = below === "" ? undefined : below.split(p.sep)[0];
-      return { worldDir: dir, marker, ...(branchFolder ? { branchFolder } : {}) };
+      return { kind: "world", worldDir: dir, marker, ...(branchFolder ? { branchFolder } : {}) };
     }
+    const root = readDriveRoot(dir, host);
+    if (root) return { kind: "drive", root: dir, issuer: root.issuer };
     const parent = p.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+/**
+ * The drive world `path` is in: the first folder at or above it that holds the
+ * world marker. Answers nothing for a path with no world marker above it.
+ */
+export function findDriveWorld(
+  path: string,
+  host: DriveHost = realHost,
+): DriveLocation | undefined {
+  const hit = findDriveHit(path, host);
+  if (hit?.kind !== "world") return undefined;
+  const { kind: _kind, ...location } = hit;
+  return location;
+}
+
+/** The ZeroMind this CLI is signed in to, or nothing when that cannot be read. */
+function signedInOrNothing(signedInTo: string | (() => string)): string | undefined {
+  try {
+    return typeof signedInTo === "function" ? signedInTo() : signedInTo;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The refusal of a path that is the drive's root or a folder between the root and the worlds. */
+function driveRootRefusal(
+  hit: { root: string; issuer: string },
+  signedInTo: string | (() => string),
+  host: DriveHost,
+): Error {
+  const { path: p } = host;
+  const where = p.join(hit.root, "<runtime>", "<world>");
+  const find = p.join(hit.root, "<runtime>", "*", "WORLD.txt");
+  const signedIn = signedInOrNothing(signedInTo);
+  const opening = `Open a world folder ${where} instead, found by its title or with grep ${find}.`;
+  if (signedIn !== undefined && !sameIssuer(hit.issuer, signedIn))
+    return new Error(
+      `${hit.root} is a World Drive of ${hit.issuer}; this CLI is signed in to ${signedIn}. Run zero login for ${hit.issuer} (ZEROMIND_ISSUER names the ZeroMind a shell uses), or use a drive of ${signedIn}. ${opening}`,
+    );
+  return new Error(`${hit.root} is a World Drive, not a world. ${opening}`);
+}
+
+/**
+ * Refuses a folder a game kept on this computer would live in when it is in a
+ * World Drive: a drive holds worlds, never a local game, and a folder taken for
+ * one would hold every world of the drive.
+ */
+export function assertOutsideDrive(path: string, host: DriveHost = realHost): void {
+  const hit = findDriveHit(path, host);
+  if (!hit) return;
+  const resolved = host.path.resolve(path);
+  const where = hit.kind === "world" ? hit.worldDir : hit.root;
+  throw new Error(
+    `${resolved} is inside a World Drive (${where}); a game kept on this computer lives in a folder outside the drive. Pass --dir <folder outside the drive>${
+      hit.kind === "drive"
+        ? `, and to work on a world open its folder ${host.path.join(hit.root, "<runtime>", "<world>")} with zero open`
+        : `, and to work on that world run zero open ${hit.worldDir}`
+    }.`,
+  );
 }
 
 /** An issuer as it is compared: its trailing slashes dropped, nothing else. */
@@ -224,8 +324,10 @@ export function driveOpenArgs(
   const path = p.resolve(p.isAbsolute(typed) ? typed : p.join(host.cwd(), typed));
   const there = host.exists(path);
   if (!there && !writtenAsPath(given, host)) return undefined;
-  const found = findDriveWorld(path, host);
-  if (!found) return undefined;
+  const hit = findDriveHit(path, host);
+  if (!hit) return undefined;
+  if (hit.kind === "drive") throw driveRootRefusal(hit, signedInTo, host);
+  const found = hit;
   const { marker, worldDir } = found;
   if (!there)
     throw new Error(
