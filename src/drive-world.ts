@@ -175,8 +175,13 @@ function targetIndex(args: string[]): number | undefined {
   return undefined;
 }
 
-/** Whether an argument is written as a path rather than as a world's name. */
-const looksLikePath = (given: string): boolean => /[\\/]|^~|^\./.test(given);
+/**
+ * Whether an argument is written as a path rather than as a world's name: an
+ * absolute path (a drive root and a UNC share included), `~`, or one that
+ * starts with `./` or `../` (or the backslash forms). `owner/name` is a name.
+ */
+const writtenAsPath = (given: string, host: DriveHost): boolean =>
+  host.path.isAbsolute(given) || /^(~($|[\\/])|\.{1,2}[\\/])/.test(given);
 
 /** A name as folders compare it: NFC, and without case where the platform folds case. */
 const folded = (name: string, platform: NodeJS.Platform): string => {
@@ -209,7 +214,7 @@ export function driveOpenArgs(
   const typed = tilde ? host.home() + given.slice(1) : given;
   const path = p.resolve(p.isAbsolute(typed) ? typed : p.join(host.cwd(), typed));
   const there = host.exists(path);
-  if (!there && !looksLikePath(given)) return undefined;
+  if (!there && !writtenAsPath(given, host)) return undefined;
   const found = findDriveWorld(path, host);
   if (!found) return undefined;
   const { marker, worldDir } = found;
@@ -270,7 +275,9 @@ export function driveOpenArgs(
       `--branch ${asked} names a different branch than the path, which is in the branch folder "${branchFolder}" (the branch ${branch}). Drop --branch, or pass the folder of the branch ${asked}, or the world folder.`,
     );
   const named = branch ?? asked;
-  // `--play` and `--dry-run` go to the opener of the world's page, which takes no branch.
+  // `--dry-run`, and a `--play` the CLI does not launch and follow itself (headless, on a named
+  // executable, or running a scenario), go to the opener of the world's page, which takes no
+  // branch. A managed `--play` starts an engine and opens the branch.
   const managedPlay =
     args.includes("--play") && ["--headless", "--scenario", "--bin"].some((f) => args.includes(f));
   if (

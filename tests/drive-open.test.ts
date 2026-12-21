@@ -391,6 +391,59 @@ describe("a path as Windows, macOS and other platforms write it", () => {
     expect(driveOpenArgs(["..\\.."], SIGNED_IN, host)).toEqual([GUID]);
   });
 
+  describe("with the working folder inside a drive world, an argument that does not exist", () => {
+    const root = "D:\\Zero\\zero\\Cave Diver";
+    const win = () => fakeHost("win32", win32, winTree(root), `${root}\\main\\live`);
+    const unix = () => {
+      const base = "/mnt/drive/Zero/zero/Cave Diver";
+      return fakeHost(
+        "linux",
+        posix,
+        {
+          files: { [`${base}/.zeromind-world.json`]: marker() },
+          dirs: [base, `${base}/main`, `${base}/main/live`],
+        },
+        `${base}/main/live`,
+      );
+    };
+
+    it("goes to the world lookup when it is a name, even one that holds a slash", () => {
+      for (const name of ["AC/DC tribute", "owner/name", "Cave Diver", "~name", "...dots/x"]) {
+        expect(driveOpenArgs([name, "--headless"], SIGNED_IN, unix())).toBeUndefined();
+      }
+      for (const name of ["acme\\tribute", "owner/name", "Cave Diver"]) {
+        expect(driveOpenArgs([name], SIGNED_IN, win())).toBeUndefined();
+      }
+    });
+
+    it("is a path of the drive world when it is written as one, and is said not to exist", () => {
+      for (const given of [
+        "./missing",
+        "../missing",
+        "/mnt/drive/Zero/zero/Cave Diver/main/missing",
+      ])
+        expect(() => driveOpenArgs([given], SIGNED_IN, unix())).toThrow(
+          /does not exist, in the world folder/,
+        );
+      for (const given of [
+        ".\\missing",
+        "..\\missing",
+        "D:\\Zero\\zero\\Cave Diver\\main\\missing",
+      ])
+        expect(() => driveOpenArgs([given], SIGNED_IN, win())).toThrow(
+          /does not exist, in the world folder/,
+        );
+    });
+
+    it("is a path of a UNC share when it is written as one", () => {
+      const unc = "\\\\server\\share\\Zero\\zero\\Cave Diver";
+      const host = fakeHost("win32", win32, winTree(unc), "C:\\work");
+      expect(() => driveOpenArgs([`${unc}\\main\\missing`], SIGNED_IN, host)).toThrow(
+        /does not exist, in the world folder/,
+      );
+    });
+  });
+
   it("expands ~ with the home folder of the host", () => {
     const root = "C:\\Users\\me\\Drive\\Zero\\zero\\Cave Diver";
     const host = fakeHost("win32", win32, winTree(root), "C:\\work", "C:\\Users\\me");
