@@ -41,12 +41,15 @@ dot), the engine installed once keeps working:
   game's folder, which holds its files when it runs offline, or its world in
   ZeroMind.
 - `zero open <path>` on a World Drive path opens that world: the path is the world
-  folder (the default branch), a branch folder, or any file or folder below one,
-  and the drive's `.zeromind-world.json` in the world folder names the world and
-  the branch. The flags of `zero open <world>` apply (`--headless`, `--native`,
-  `--browser`, `--width`, ...). A world on another runtime than Zero, or in
-  another ZeroMind than the one the CLI is signed in to, is refused; so is a
-  `--branch` that differs from the path's branch folder.
+  folder or a file directly in it (the default branch), a branch folder, or any
+  file or folder below one (that branch), and the drive's `.zeromind-world.json`
+  in the world folder names the world and the branch. The flags that start an
+  engine apply (`--headless`, `--native`, `--browser`, `--width`, ...). `--play`
+  and `--dry-run` open a world's default branch only, so they take the world
+  folder; with a branch folder they are refused. A world on another runtime than
+  Zero, or in another ZeroMind than the one the CLI is signed in to, is refused;
+  so is a `--branch` that differs from the path's branch folder. Branch folder
+  names match without regard to case on Windows and macOS.
 - `zero update` installs the newest engine in place of the installed one and
   names the engines still running on the older version. `zero engine list` shows
   the installed versions, their sizes and the engines running from each; an
