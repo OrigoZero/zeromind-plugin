@@ -69,8 +69,9 @@ zero --context <agent> open <world> --play --headless [--scenario <name>]
 zero open <folder> | "<game>"            start the engine of a game zero new made on this computer again
 zero open <path on the World Drive>      open the world the path is in, on the branch folder the path is in
                                          (the world folder or a file in it: the default branch; a branch folder
-                                         or anything below one: that branch). --play and --dry-run open the
-                                         default branch only, so they take the world folder
+                                         or anything below one: that branch). --dry-run, and a --play without
+                                         --headless, --scenario or --bin, open the default branch only: they
+                                         take the world folder and are refused with a branch folder
 zero engines                             list the engines that run on this computer, and the local ones that stopped
 zero close                               stop the engine that runs on this computer (several running:
                                          zero --engine <name> close), and this context's engines in ZeroMind

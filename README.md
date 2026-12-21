@@ -44,9 +44,10 @@ dot), the engine installed once keeps working:
   folder or a file directly in it (the default branch), a branch folder, or any
   file or folder below one (that branch), and the drive's `.zeromind-world.json`
   in the world folder names the world and the branch. The flags that start an
-  engine apply (`--headless`, `--native`, `--browser`, `--width`, ...). `--play`
-  and `--dry-run` open a world's default branch only, so they take the world
-  folder; with a branch folder they are refused. A world on another runtime than
+  engine apply (`--headless`, `--native`, `--browser`, `--width`, ...). `--dry-run`,
+  and a `--play` without `--headless`, `--scenario` or `--bin`, open a world's
+  default branch only, so they take the world folder and are refused with a
+  branch folder; a `--play` with one of those opens that branch. A world on another runtime than
   Zero, or in another ZeroMind than the one the CLI is signed in to, is refused;
   so is a `--branch` that differs from the path's branch folder. Branch folder
   names match without regard to case on Windows and macOS.
