@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { driveOpenArgs, findDriveWorld } from "../src/drive-world";
+import { posix, win32, join, resolve } from "node:path";
+import { driveOpenArgs, findDriveWorld, realHost, type DriveHost } from "../src/drive-world";
 import { localOpenTarget } from "../src/cli-reopen";
 
 const CLI = resolve("dist/index.js");
@@ -219,8 +219,286 @@ describe("a path that is not on the drive", () => {
     expect(driveOpenArgs([GUID], SIGNED_IN)).toBeUndefined();
     expect(driveOpenArgs(["Cave Diver"], SIGNED_IN)).toBeUndefined();
     expect(driveOpenArgs([`zero://open?world=${GUID}`], SIGNED_IN)).toBeUndefined();
-    expect(driveOpenArgs([join(world, "main", "not-there")], SIGNED_IN)).toBeUndefined();
     expect(driveOpenArgs([join(dir, "nothing-here")], SIGNED_IN)).toBeUndefined();
+  });
+});
+
+describe("a path in a branch folder with --play or --dry-run", () => {
+  const live = () => join(world, "main", "live");
+
+  it("is refused before the call, naming the branch and the world folder that opens", () => {
+    for (const flag of ["--dry-run", "--play"]) {
+      let message = "";
+      try {
+        driveOpenArgs([live(), flag], SIGNED_IN);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain('branch folder "main"');
+      expect(message).toContain("--play and --dry-run open a world's default branch only");
+      expect(message).toContain(`Pass the world folder ${world}`);
+    }
+  });
+
+  it("is refused for an explicit --branch with them too, and open on the world folder without one", () => {
+    expect(() => driveOpenArgs([world, "--branch", "dev", "--dry-run"], SIGNED_IN)).toThrow(
+      /--branch dev names a branch, and --play and --dry-run/,
+    );
+    expect(driveOpenArgs([world, "--dry-run"], SIGNED_IN)).toEqual([GUID, "--dry-run"]);
+    expect(driveOpenArgs([world, "--play", "--browser"], SIGNED_IN)).toEqual([
+      GUID,
+      "--play",
+      "--browser",
+    ]);
+  });
+
+  it("opens as before when the play is one the CLI launches itself", () => {
+    expect(driveOpenArgs([live(), "--play", "--headless"], SIGNED_IN)).toEqual([
+      GUID,
+      "--play",
+      "--headless",
+      "--branch",
+      "main",
+    ]);
+  });
+});
+
+describe("a file directly in the world folder", () => {
+  it("names the world folder, which opens the default branch", () => {
+    writeFileSync(join(world, "WORLD.txt"), "Cave Diver");
+    expect(driveOpenArgs([join(world, "WORLD.txt")], SIGNED_IN)).toEqual([GUID]);
+    expect(driveOpenArgs([join(world, ".zeromind-world.json"), "--headless"], SIGNED_IN)).toEqual([
+      GUID,
+      "--headless",
+    ]);
+  });
+
+  it("is no branch folder when it is a folder that the marker does not list", () => {
+    mkdirSync(join(world, "stray"));
+    expect(() => driveOpenArgs([join(world, "stray")], SIGNED_IN)).toThrow(/Pass the world folder/);
+  });
+});
+
+/** A drive on a platform whose path rules are `pathModule`'s, held in memory. */
+function fakeHost(
+  platform: NodeJS.Platform,
+  pathModule: typeof posix,
+  tree: { files: Record<string, string>; dirs: string[] },
+  cwd: string,
+  home = "/home/me",
+): DriveHost {
+  const fold = platform === "win32" || platform === "darwin";
+  const key = (x: string) => {
+    const n = pathModule.normalize(x).replace(/[\\/]+$/, "");
+    return fold ? n.normalize("NFC").toLowerCase() : n;
+  };
+  const files = new Map(Object.entries(tree.files).map(([k, v]) => [key(k), v]));
+  const dirs = new Set(tree.dirs.map(key));
+  return {
+    path: pathModule,
+    platform,
+    cwd: () => cwd,
+    home: () => home,
+    readText: (file) => {
+      const text = files.get(key(file));
+      if (text === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return text;
+    },
+    exists: (x) => files.has(key(x)) || dirs.has(key(x)),
+    isDirectory: (x) => dirs.has(key(x)),
+  };
+}
+
+describe("a path as Windows, macOS and other platforms write it", () => {
+  const dirsOf = (root: string, sep: string) => [
+    root,
+    `${root}${sep}main`,
+    `${root}${sep}main${sep}live`,
+    `${root}${sep}main${sep}live${sep}scripts`,
+    `${root}${sep}feature_x (2)`,
+  ];
+  const winTree = (root: string) => ({
+    files: {
+      [`${root}\\.zeromind-world.json`]: marker(),
+      [`${root}\\WORLD.txt`]: "x",
+      [`${root}\\main\\live\\scripts\\a.luau`]: "return 1",
+    },
+    dirs: dirsOf(root, "\\"),
+  });
+
+  it("takes backslashes, a drive root and any case of the branch folder", () => {
+    const root = "D:\\Zero\\zero\\Cave Diver";
+    const host = fakeHost("win32", win32, winTree(root), "C:\\work");
+    expect(driveOpenArgs([`${root}\\main\\live\\scripts\\a.luau`], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "main",
+    ]);
+    expect(driveOpenArgs([`${root}\\MAIN\\Live`], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "main",
+    ]);
+    expect(driveOpenArgs([`d:/zero/zero/cave diver/Main`], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "main",
+    ]);
+    expect(driveOpenArgs([`${root}\\WORLD.txt`], SIGNED_IN, host)).toEqual([GUID]);
+  });
+
+  it("finds the marker on a drive root, where there is nothing above to walk to", () => {
+    const host = fakeHost(
+      "win32",
+      win32,
+      {
+        files: { "D:\\.zeromind-world.json": marker() },
+        dirs: ["D:\\", "D:\\main"],
+      },
+      "C:\\work",
+    );
+    expect(driveOpenArgs(["D:\\main"], SIGNED_IN, host)).toEqual([GUID, "--branch", "main"]);
+    expect(driveOpenArgs(["D:\\"], SIGNED_IN, host)).toEqual([GUID]);
+  });
+
+  it("takes a UNC path", () => {
+    const root = "\\\\server\\share\\Zero\\zero\\Cave Diver";
+    const host = fakeHost("win32", win32, winTree(root), "C:\\work");
+    expect(driveOpenArgs([`${root}\\feature_x (2)`], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "feature/x",
+    ]);
+    // Nothing above the share is walked to.
+    const none = fakeHost(
+      "win32",
+      win32,
+      { files: {}, dirs: ["\\\\server\\share\\a"] },
+      "C:\\work",
+    );
+    expect(driveOpenArgs(["\\\\server\\share\\a"], SIGNED_IN, none)).toBeUndefined();
+  });
+
+  it("takes a relative path from a working folder inside the drive", () => {
+    const root = "D:\\Zero\\zero\\Cave Diver";
+    const host = fakeHost("win32", win32, winTree(root), `${root}\\main\\live`);
+    expect(driveOpenArgs([".\\scripts"], SIGNED_IN, host)).toEqual([GUID, "--branch", "main"]);
+    expect(driveOpenArgs(["..\\..\\feature_x (2)"], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "feature/x",
+    ]);
+    expect(driveOpenArgs(["..\\.."], SIGNED_IN, host)).toEqual([GUID]);
+  });
+
+  it("expands ~ with the home folder of the host", () => {
+    const root = "C:\\Users\\me\\Drive\\Zero\\zero\\Cave Diver";
+    const host = fakeHost("win32", win32, winTree(root), "C:\\work", "C:\\Users\\me");
+    expect(driveOpenArgs(["~\\Drive\\Zero\\zero\\Cave Diver\\main"], SIGNED_IN, host)).toEqual([
+      GUID,
+      "--branch",
+      "main",
+    ]);
+    expect(driveOpenArgs(["~/Drive/Zero/zero/Cave Diver"], SIGNED_IN, host)).toEqual([GUID]);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "takes USERPROFILE for ~ when HOME is unset on Windows",
+    () => {
+      const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+      try {
+        delete process.env.HOME;
+        process.env.USERPROFILE = "C:\\Users\\someone";
+        expect(realHost.home()).toBe("C:\\Users\\someone");
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    },
+  );
+
+  it("keeps case on a case-sensitive platform and folds case and Unicode form on macOS and Windows", () => {
+    const root = "/mnt/drive/Zero/zero/Cave Diver";
+    const cafe = "caf\u00e9";
+    const tree = {
+      files: {
+        [`${root}/.zeromind-world.json`]: marker({
+          branches: { main: "main", [cafe]: "cafe-branch" },
+        }),
+      },
+      dirs: [root, `${root}/main`, `${root}/MAIN`, `${root}/${cafe}`],
+    };
+    const linux = fakeHost("linux", posix, tree, "/work");
+    expect(() => driveOpenArgs([`${root}/MAIN`], SIGNED_IN, linux)).toThrow(/not a branch folder/);
+    const mac = fakeHost("darwin", posix, tree, "/work");
+    expect(driveOpenArgs([`${root}/MAIN`], SIGNED_IN, mac)).toEqual([GUID, "--branch", "main"]);
+    expect(driveOpenArgs([`${root}/CAFE\u0301`], SIGNED_IN, mac)).toEqual([
+      GUID,
+      "--branch",
+      "cafe-branch",
+    ]);
+  });
+
+  it("refuses names that differ only by case when the drive names two folders so", () => {
+    const root = "D:\\W";
+    const host = fakeHost(
+      "win32",
+      win32,
+      {
+        files: { [`${root}\\.zeromind-world.json`]: marker({ branches: { Dev: "a", dev: "b" } }) },
+        dirs: [root, `${root}\\Dev`],
+      },
+      "C:\\work",
+    );
+    expect(() => driveOpenArgs([`${root}\\DEV`], SIGNED_IN, host)).toThrow(
+      /more than one branch folder/,
+    );
+    expect(driveOpenArgs([`${root}\\Dev`], SIGNED_IN, host)).toEqual([GUID, "--branch", "a"]);
+  });
+});
+
+describe("what zero open <path> checks and when", () => {
+  it("reads the signed-in ZeroMind only once a world is found", () => {
+    const plain = join(dir, "work", "my-game");
+    mkdirSync(plain, { recursive: true });
+    const damaged = () => {
+      throw new Error("session.json is not valid JSON");
+    };
+    expect(driveOpenArgs([plain], damaged)).toBeUndefined();
+    expect(driveOpenArgs(["My Game"], damaged)).toBeUndefined();
+    expect(driveOpenArgs([GUID], damaged)).toBeUndefined();
+    expect(() => driveOpenArgs([world], damaged)).toThrow(/not valid JSON/);
+  });
+
+  it("says a path of a drive world that is not there does not exist, and where to go instead", () => {
+    const missing = join(world, "main", "not-there");
+    expect(() => driveOpenArgs([missing], SIGNED_IN)).toThrow(
+      new RegExp(
+        `does not exist, in the world folder .*Cave Diver. Check the path, or run zero open`,
+      ),
+    );
+  });
+
+  it("refuses --branch with no branch after it, naming the flag", () => {
+    expect(() => driveOpenArgs([join(world, "main"), "--branch"], SIGNED_IN)).toThrow(
+      /--branch takes a branch name/,
+    );
+  });
+
+  it("says in every refusal what to do next", () => {
+    expect(() => driveOpenArgs([join(world, "main"), "--branch", "x"], SIGNED_IN)).toThrow(
+      /Drop --branch/,
+    );
+    const godot = driveWorld(marker({ runtime: "godot" }));
+    expect(() => driveOpenArgs([godot], SIGNED_IN)).toThrow(/Open a world of a Zero\/zero folder/);
+    const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
+    expect(() => driveOpenArgs([other], SIGNED_IN)).toThrow(
+      /Run zero login for https:\/\/staging\.example\.com/,
+    );
+    const broken = driveWorld("{");
+    expect(() => driveOpenArgs([broken], SIGNED_IN)).toThrow(/restart the drive/);
   });
 });
 
@@ -281,6 +559,29 @@ describe("zero open <path> through the CLI", () => {
     const ran = zero(["open", join(world, "main", "live"), "--branch", "feature/x", "--dry-run"]);
     expect(ran.code).toBe(1);
     expect(ran.err).toMatch(/--branch feature\/x[\s\S]*"main"/);
+  });
+
+  it("refuses a branch folder with --dry-run before any call, and names the world folder to pass", () => {
+    const ran = zero(["open", join(world, "main", "live"), "--dry-run"]);
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("--play and --dry-run open a world's default branch only");
+    expect(ran.err).toContain(`Pass the world folder ${world}`);
+    expect(ran.err).not.toMatch(/unknown flag/);
+  });
+
+  it("opens an ordinary folder as before when the session file is damaged", () => {
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(join(dir, "config", "session.json"), "{ not json");
+    const { ZEROMIND_ISSUER: _kept, ...withoutIssuer } = env;
+    env = withoutIssuer;
+    const plain = join(dir, "work", "game");
+    mkdirSync(plain, { recursive: true });
+    const ran = zero(["open", plain]);
+    expect(ran.err).not.toMatch(/not valid JSON/);
+    // A world of the drive does need the signed-in ZeroMind, so the damage is named there.
+    const driven = zero(["open", world]);
+    expect(driven.code).toBe(1);
+    expect(driven.err).toMatch(/not valid JSON/);
   });
 
   it("leaves an ordinary nested folder to the local game flow", () => {
