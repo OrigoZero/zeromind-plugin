@@ -24,6 +24,7 @@ function marker(extra: Record<string, unknown> = {}): string {
     title: "Cave Diver",
     runtime: "zero",
     api: "https://api.origozero.ai",
+    issuer: "https://origozero.ai",
     branches: { main: "main", "feature_x (2)": "feature/x" },
     ...extra,
   });
@@ -108,7 +109,7 @@ describe("a path on the drive", () => {
     });
   });
 
-  it("ignores every field of the marker but guid, runtime, api and branches", () => {
+  it("ignores every field of the marker but guid, runtime, issuer and branches", () => {
     const rich = driveWorld(
       marker({
         description: "A cave",
@@ -147,15 +148,36 @@ describe("a path the drive world refuses", () => {
   });
 
   it("refuses a world in another ZeroMind, naming both", () => {
-    const other = driveWorld(marker({ api: "https://staging.example.com" }));
+    const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
     expect(() => driveOpenArgs([join(other, "main")], SIGNED_IN)).toThrow(
       /https:\/\/staging\.example\.com[\s\S]*signed in to https:\/\/origozero\.ai/,
     );
   });
 
-  it("takes the API host and the site host as one ZeroMind", () => {
+  it("compares the issuer exactly, ignoring only a trailing slash, and the api as information only", () => {
     expect(driveOpenArgs([world], "https://origozero.ai/")).toEqual([GUID]);
-    expect(driveOpenArgs([world], "https://api.origozero.ai")).toEqual([GUID]);
+    // The API host of the same ZeroMind is no match for the issuer.
+    expect(() => driveOpenArgs([world], "https://api.origozero.ai")).toThrow(
+      /signed in to https:\/\/api\.origozero\.ai/,
+    );
+    // A local stack: its issuer and its api sit on different ports.
+    const local = driveWorld(
+      marker({ issuer: "http://127.0.0.1:3000/", api: "http://127.0.0.1:3001" }),
+    );
+    expect(driveOpenArgs([local], "http://127.0.0.1:3000")).toEqual([GUID]);
+    expect(() => driveOpenArgs([local], "http://127.0.0.1:3001")).toThrow(
+      /is a world in http:\/\/127\.0\.0\.1:3000/,
+    );
+    // No api in the marker is no matter.
+    const noApi = driveWorld(marker({ api: undefined }));
+    expect(driveOpenArgs([noApi], SIGNED_IN)).toEqual([GUID]);
+  });
+
+  it("refuses a marker with no issuer, naming the file", () => {
+    const noIssuer = driveWorld(marker({ issuer: undefined }));
+    expect(() => driveOpenArgs([noIssuer], SIGNED_IN)).toThrow(
+      /\.zeromind-world\.json does not name a world \(it needs guid, runtime, issuer and branches\)/,
+    );
   });
 
   it("refuses --branch that names another branch than the path's branch folder, naming both", () => {
@@ -249,7 +271,7 @@ describe("zero open <path> through the CLI", () => {
     expect(refusedRuntime.code).toBe(1);
     expect(refusedRuntime.err).toMatch(/runs on godot; zero open starts Zero engines/);
 
-    const other = driveWorld(marker({ api: "https://staging.example.com" }));
+    const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
     const refusedApi = zero(["open", other, "--dry-run"]);
     expect(refusedApi.code).toBe(1);
     expect(refusedApi.err).toMatch(/staging\.example\.com[\s\S]*origozero\.ai/);

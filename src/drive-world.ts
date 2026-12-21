@@ -1,7 +1,8 @@
 // `zero open <path>` for a path on the World Drive: the drive mounts a person's
 // worlds as folders, `<root>/Zero/<runtime>/<world title>/<branch folder>/{committed,live}`,
 // and each world folder holds a read-only `.zeromind-world.json` naming the
-// world (only its guid, runtime, api and branches are read; other fields are ignored). A path at or below such a folder opens that world on that branch.
+// world (only its guid, runtime, issuer and branches are read; other fields are
+// ignored). A path at or below such a folder opens that world on that branch.
 //
 // Finding the marker reads that one file at each level on the way up from the
 // path; no folder is listed, since the drive fetches a folder's contents on demand.
@@ -17,7 +18,8 @@ export const DRIVE_MARKER = ".zeromind-world.json";
 export type DriveMarker = {
   guid: string;
   runtime: string;
-  api: string;
+  /** The ZeroMind site the drive's account is signed in to, as this CLI's `issuer()` names one. */
+  issuer: string;
   /** Each branch folder's name, mapped to the branch's own name. */
   branches: Record<string, string>;
 };
@@ -71,19 +73,19 @@ function readMarker(dir: string): DriveMarker | undefined {
     typeof m !== "object" ||
     !text(m.guid) ||
     !text(m.runtime) ||
-    !text(m.api) ||
+    !text(m.issuer) ||
     !branches ||
     typeof branches !== "object" ||
     Array.isArray(branches) ||
     !Object.values(branches).every((name) => typeof name === "string")
   )
     throw new Error(
-      `${file} does not name a world (it needs guid, runtime, api and branches). The World Drive writes it; leave it as it is.`,
+      `${file} does not name a world (it needs guid, runtime, issuer and branches). The World Drive writes it; leave it as it is.`,
     );
   return {
     guid: m.guid,
     runtime: m.runtime,
-    api: m.api,
+    issuer: m.issuer,
     branches: branches as Record<string, string>,
   };
 }
@@ -108,15 +110,9 @@ export function findDriveWorld(path: string): DriveLocation | undefined {
   }
 }
 
-/** A ZeroMind address as one comparable origin: the API host and the site's are one ZeroMind. */
-function zeromindOrigin(address: string): string {
-  try {
-    const url = new URL(address);
-    return `${url.protocol}//${url.host.toLowerCase().replace(/^api\./, "")}`;
-  } catch {
-    return address.trim().replace(/\/+$/, "").toLowerCase();
-  }
-}
+/** An issuer as it is compared: its trailing slashes dropped, nothing else. */
+const sameIssuer = (a: string, b: string): boolean =>
+  a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 /** Where in `args` `zero open` takes its world or path from. */
 function targetIndex(args: string[]): number | undefined {
@@ -154,9 +150,9 @@ export function driveOpenArgs(args: string[], signedInTo = issuer()): string[] |
     throw new Error(
       `${found.worldDir} is a world that runs on ${marker.runtime}; zero open starts Zero engines.`,
     );
-  if (zeromindOrigin(marker.api) !== zeromindOrigin(signedInTo))
+  if (!sameIssuer(marker.issuer, signedInTo))
     throw new Error(
-      `${found.worldDir} is a world in ${marker.api}; this CLI is signed in to ${signedInTo}.`,
+      `${found.worldDir} is a world in ${marker.issuer}; this CLI is signed in to ${signedInTo}.`,
     );
 
   let branch: string | undefined;
