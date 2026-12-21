@@ -235,14 +235,14 @@ describe("a path in a branch folder with --play or --dry-run", () => {
         message = (error as Error).message;
       }
       expect(message).toContain('branch folder "main"');
-      expect(message).toContain("--play and --dry-run open a world's default branch only");
+      expect(message).toContain(`${flag} opens a world's default branch only`);
       expect(message).toContain(`Pass the world folder ${world}`);
     }
   });
 
   it("is refused for an explicit --branch with them too, and open on the world folder without one", () => {
     expect(() => driveOpenArgs([world, "--branch", "dev", "--dry-run"], SIGNED_IN)).toThrow(
-      /--branch dev names a branch, and --play and --dry-run/,
+      /--branch dev names a branch, and --dry-run opens a world's default branch only/,
     );
     expect(driveOpenArgs([world, "--dry-run"], SIGNED_IN)).toEqual([GUID, "--dry-run"]);
     expect(driveOpenArgs([world, "--play", "--browser"], SIGNED_IN)).toEqual([
@@ -250,6 +250,17 @@ describe("a path in a branch folder with --play or --dry-run", () => {
       "--play",
       "--browser",
     ]);
+  });
+
+  it("refuses --dry-run with a branch even when the play is one the CLI launches itself", () => {
+    for (const managed of [["--headless"], ["--scenario", "ride"], ["--bin", "engine"]]) {
+      expect(() => driveOpenArgs([live(), "--play", ...managed, "--dry-run"], SIGNED_IN)).toThrow(
+        /--dry-run opens a world's default branch only/,
+      );
+    }
+    expect(() => driveOpenArgs([live(), "--play", "--dry-run"], SIGNED_IN)).toThrow(
+      /--play and --dry-run open a world's default branch only/,
+    );
   });
 
   it("opens as before when the play is one the CLI launches itself", () => {
@@ -435,6 +446,58 @@ describe("a path as Windows, macOS and other platforms write it", () => {
         );
     });
 
+    it("takes the backslash forms as paths only where the platform's separator is a backslash", () => {
+      // On posix `.\x` is a name.
+      for (const name of [".\\x", "..\\x", "~\\x"])
+        expect(driveOpenArgs([name], SIGNED_IN, unix())).toBeUndefined();
+      expect(() => driveOpenArgs([".\\x"], SIGNED_IN, win())).toThrow(
+        /does not exist, in the world folder/,
+      );
+    });
+
+    it("takes a missing ~, ~/x and ~\\x as paths, from the home folder of the host", () => {
+      const base = "/mnt/drive/Zero/zero/Cave Diver";
+      const home = fakeHost(
+        "linux",
+        posix,
+        { files: { [`${base}/.zeromind-world.json`]: marker() }, dirs: [base, `${base}/main`] },
+        "/work",
+        base,
+      );
+      expect(() => driveOpenArgs(["~"], SIGNED_IN, home)).not.toThrow();
+      expect(driveOpenArgs(["~"], SIGNED_IN, home)).toEqual([GUID]);
+      expect(() => driveOpenArgs(["~/x"], SIGNED_IN, home)).toThrow(
+        /does not exist, in the world folder/,
+      );
+      const winHome = fakeHost("win32", win32, winTree(root), "C:\\work", root);
+      expect(() => driveOpenArgs(["~\\x"], SIGNED_IN, winHome)).toThrow(
+        /does not exist, in the world folder/,
+      );
+      expect(() => driveOpenArgs(["~/x"], SIGNED_IN, winHome)).toThrow(
+        /does not exist, in the world folder/,
+      );
+      // A bare ~ whose folder is not there is a missing path of the drive world.
+      const gone = fakeHost(
+        "linux",
+        posix,
+        { files: { [`${base}/.zeromind-world.json`]: marker() }, dirs: [base] },
+        "/work",
+        `${base}/gone`,
+      );
+      expect(() => driveOpenArgs(["~"], SIGNED_IN, gone)).toThrow(
+        /does not exist, in the world folder/,
+      );
+      // Home outside any drive world: a missing path of it is no drive path.
+      const outside = fakeHost(
+        "linux",
+        posix,
+        { files: {}, dirs: ["/home/me"] },
+        "/work",
+        "/home/me",
+      );
+      expect(driveOpenArgs(["~/x"], SIGNED_IN, outside)).toBeUndefined();
+    });
+
     it("is a path of a UNC share when it is written as one", () => {
       const unc = "\\\\server\\share\\Zero\\zero\\Cave Diver";
       const host = fakeHost("win32", win32, winTree(unc), "C:\\work");
@@ -617,9 +680,16 @@ describe("zero open <path> through the CLI", () => {
   it("refuses a branch folder with --dry-run before any call, and names the world folder to pass", () => {
     const ran = zero(["open", join(world, "main", "live"), "--dry-run"]);
     expect(ran.code).toBe(1);
-    expect(ran.err).toContain("--play and --dry-run open a world's default branch only");
+    expect(ran.err).toContain("--dry-run opens a world's default branch only");
     expect(ran.err).toContain(`Pass the world folder ${world}`);
     expect(ran.err).not.toMatch(/unknown flag/);
+  });
+
+  it("refuses --play --headless --dry-run in a branch folder before any call, as --dry-run still previews", () => {
+    const ran = zero(["open", join(world, "main", "live"), "--play", "--headless", "--dry-run"]);
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("--dry-run opens a world's default branch only");
+    expect(ran.err).toContain(`Pass the world folder ${world}`);
   });
 
   it("opens an ordinary folder as before when the session file is damaged", () => {

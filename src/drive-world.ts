@@ -178,10 +178,17 @@ function targetIndex(args: string[]): number | undefined {
 /**
  * Whether an argument is written as a path rather than as a world's name: an
  * absolute path (a drive root and a UNC share included), `~`, or one that
- * starts with `./` or `../` (or the backslash forms). `owner/name` is a name.
+ * starts with `./` or `../` (or, where the platform's separator is a
+ * backslash, `.\` or `..\`). `owner/name` is a name.
  */
 const writtenAsPath = (given: string, host: DriveHost): boolean =>
-  host.path.isAbsolute(given) || /^(~($|[\\/])|\.{1,2}[\\/])/.test(given);
+  host.path.isAbsolute(given) || startsWithPathMarker(given, host);
+
+/** `~` alone, or `~`, `.` or `..` followed by a separator of the platform. */
+const startsWithPathMarker = (given: string, host: DriveHost): boolean => {
+  const sep = host.platform === "win32" ? "[\\\\/]" : "/";
+  return new RegExp(`^(~($|${sep})|\\.{1,2}${sep})`).test(given);
+};
 
 /** A name as folders compare it: NFC, and without case where the platform folds case. */
 const folded = (name: string, platform: NodeJS.Platform): string => {
@@ -210,8 +217,10 @@ export function driveOpenArgs(
   // A guid, a URL or a name is no path; a path is something that is there.
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(given)) return undefined;
   const p = host.path;
-  const tilde = given.match(/^~(?=$|[\\/])/);
-  const typed = tilde ? host.home() + given.slice(1) : given;
+  const typed =
+    given.startsWith("~") && startsWithPathMarker(given, host)
+      ? host.home() + given.slice(1)
+      : given;
   const path = p.resolve(p.isAbsolute(typed) ? typed : p.join(host.cwd(), typed));
   const there = host.exists(path);
   if (!there && !writtenAsPath(given, host)) return undefined;
@@ -277,16 +286,17 @@ export function driveOpenArgs(
   const named = branch ?? asked;
   // `--dry-run`, and a `--play` the CLI does not launch and follow itself (headless, on a named
   // executable, or running a scenario), go to the opener of the world's page, which takes no
-  // branch. A managed `--play` starts an engine and opens the branch.
+  // branch; `--dry-run` previews that opener whatever else is asked. A managed `--play` starts an
+  // engine and opens the branch.
   const managedPlay =
     args.includes("--play") && ["--headless", "--scenario", "--bin"].some((f) => args.includes(f));
-  if (
-    named !== undefined &&
-    !managedPlay &&
-    (args.includes("--play") || args.includes("--dry-run"))
-  )
+  const refused = [
+    ...(args.includes("--play") && !managedPlay ? ["--play"] : []),
+    ...(args.includes("--dry-run") ? ["--dry-run"] : []),
+  ];
+  if (named !== undefined && refused.length)
     throw new Error(
-      `${branch !== undefined ? `The path is in the branch folder "${branchFolder}" (the branch ${named})` : `--branch ${named} names a branch`}, and --play and --dry-run open a world's default branch only. Pass the world folder ${worldDir} with them, or drop them to open the branch ${named} in an engine.`,
+      `${branch !== undefined ? `The path is in the branch folder "${branchFolder}" (the branch ${named})` : `--branch ${named} names a branch`}, and ${refused.join(" and ")} open${refused.length === 1 ? "s" : ""} a world's default branch only. Pass the world folder ${worldDir} with ${refused.length === 1 ? "it" : "them"}, or drop ${refused.length === 1 ? "it" : "them"} to open the branch ${named} in an engine.`,
     );
   if (branch !== undefined && asked === undefined) rewritten.push("--branch", branch);
   rewritten[at] = marker.guid;
