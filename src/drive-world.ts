@@ -4,8 +4,11 @@
 // world (only its guid, runtime, issuer and branches are read; other fields are
 // ignored). A path at or below such a folder opens that world on that branch.
 //
-// Finding the marker reads that one file at each level on the way up from the
-// path; no folder is listed, since the drive fetches a folder's contents on demand.
+// The drive's root holds `.zeromind-drive.json`; it is no world and no game folder.
+//
+// Finding either marker reads the world marker and then the drive marker of each
+// folder on the way up from the path, and stops at the first found; no folder is
+// listed, since the drive fetches a folder's contents on demand.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -136,7 +139,10 @@ function readMarker(dir: string, host: DriveHost): DriveMarker | undefined {
   };
 }
 
-/** The ZeroMind the drive root's marker names, when `dir` is a drive root. */
+/**
+ * The drive root marker in `dir`: its issuer, or nothing when `dir` holds none.
+ * A marker that is there and damaged is an error that tells what to open instead.
+ */
 function readDriveRoot(dir: string, host: DriveHost): { issuer: string } | undefined {
   const file = host.path.join(dir, DRIVE_ROOT_MARKER);
   let raw: string;
@@ -153,7 +159,7 @@ function readDriveRoot(dir: string, host: DriveHost): { issuer: string } | undef
   try {
     parsed = JSON.parse(raw);
   } catch {
-    // Named below with the other damage.
+    // Not JSON: `parsed` stays empty and is refused below as a damaged marker.
   }
   if (
     !parsed ||
@@ -162,7 +168,7 @@ function readDriveRoot(dir: string, host: DriveHost): { issuer: string } | undef
     !parsed.issuer
   )
     throw new Error(
-      `${file} does not name a World Drive (it needs kind "zeromind-drive" and issuer), and ${dir} is in a World Drive, whose root is not a world or a game folder. ${REWRITTEN}`,
+      `${file} is not a valid World Drive marker (it needs kind "zeromind-drive" and issuer), and ${dir} holds it, so ${dir} is the root of a World Drive, not a world. ${openingAWorld(dir, host)} ${REWRITTEN}`,
     );
   return { issuer: parsed.issuer };
 }
@@ -197,20 +203,6 @@ export function findDriveHit(path: string, host: DriveHost = realHost): DriveHit
   }
 }
 
-/**
- * The drive world `path` is in: the first folder at or above it that holds the
- * world marker. Answers nothing for a path with no world marker above it.
- */
-export function findDriveWorld(
-  path: string,
-  host: DriveHost = realHost,
-): DriveLocation | undefined {
-  const hit = findDriveHit(path, host);
-  if (hit?.kind !== "world") return undefined;
-  const { kind: _kind, ...location } = hit;
-  return location;
-}
-
 /** The ZeroMind this CLI is signed in to, or nothing when that cannot be read. */
 function signedInOrNothing(signedInTo: string | (() => string)): string | undefined {
   try {
@@ -226,34 +218,48 @@ function driveRootRefusal(
   signedInTo: string | (() => string),
   host: DriveHost,
 ): Error {
-  const { path: p } = host;
-  const where = p.join(hit.root, "<runtime>", "<world>");
-  const find = p.join(hit.root, "<runtime>", "*", "WORLD.txt");
   const signedIn = signedInOrNothing(signedInTo);
-  const opening = `Open a world folder ${where} instead, found by its title or with grep ${find}.`;
+  const opening = openingAWorld(hit.root, host);
   if (signedIn !== undefined && !sameIssuer(hit.issuer, signedIn))
     return new Error(
-      `${hit.root} is a World Drive of ${hit.issuer}; this CLI is signed in to ${signedIn}. Run zero login for ${hit.issuer} (ZEROMIND_ISSUER names the ZeroMind a shell uses), or use a drive of ${signedIn}. ${opening}`,
+      `${hit.root} is a World Drive of ${hit.issuer}, not a world; this CLI is signed in to ${signedIn}, and the worlds of this drive open when it is signed in to ${hit.issuer}. ${opening}`,
     );
   return new Error(`${hit.root} is a World Drive, not a world. ${opening}`);
+}
+
+/** What to open instead of a drive's root. */
+function openingAWorld(root: string, host: DriveHost): string {
+  const where = host.path.join(root, "<runtime>", "<world>");
+  const find = host.path.join(root, "<runtime>", "*", "WORLD.txt");
+  return `Open a world folder ${where} instead, found by its title or with grep ${find}.`;
 }
 
 /**
  * Refuses a folder a game kept on this computer would live in when it is in a
  * World Drive: a drive holds worlds, never a local game, and a folder taken for
- * one would hold every world of the drive.
+ * one would hold every world of the drive. `asked` says which command asks, so the
+ * refusal names a way out that command has: `zero new` takes `--dir`, and a kept
+ * game that `zero open` starts again has a folder to move.
  */
-export function assertOutsideDrive(path: string, host: DriveHost = realHost): void {
+export function assertOutsideDrive(
+  path: string,
+  host: DriveHost = realHost,
+  asked: "new" | "reopen" = "new",
+): void {
   const hit = findDriveHit(path, host);
   if (!hit) return;
   const resolved = host.path.resolve(path);
   const where = hit.kind === "world" ? hit.worldDir : hit.root;
+  const world =
+    hit.kind === "drive"
+      ? `open a world folder ${host.path.join(hit.root, "<runtime>", "<world>")} with zero open`
+      : `run zero open ${hit.worldDir}`;
+  const instead =
+    asked === "new"
+      ? `Pass --dir <folder outside the drive> to keep the game on this computer, or ${world} to work on a world.`
+      : `Move the game's folder outside the drive, or ${world} to work on a world.`;
   throw new Error(
-    `${resolved} is inside a World Drive (${where}); a game kept on this computer lives in a folder outside the drive. Pass --dir <folder outside the drive>${
-      hit.kind === "drive"
-        ? `, and to work on a world open its folder ${host.path.join(hit.root, "<runtime>", "<world>")} with zero open`
-        : `, and to work on that world run zero open ${hit.worldDir}`
-    }.`,
+    `${resolved} is inside a World Drive (${where}); a game kept on this computer lives in a folder outside the drive. ${instead}`,
   );
 }
 
@@ -301,10 +307,15 @@ const folded = (name: string, platform: NodeJS.Platform): string => {
  * by the world's guid, and `--branch <branch>` added when the path is in a
  * branch folder. A file directly in the world folder names the world folder, which
  * opens the default branch. Answers nothing when the argument is no path inside
- * a drive world, which leaves the arguments to the rest of `zero open`.
+ * a drive, which leaves the arguments to the rest of `zero open`. Throws, naming
+ * what to do next, for a path of a drive that no world opens from: the drive's
+ * root and the folders between it and the worlds, a world of another runtime or
+ * another ZeroMind, an unknown branch folder, and a flag that cannot go with the branch.
  *
- * `signedInTo` is read only once a world is found, since a damaged session
- * file must not stop an ordinary `zero open`.
+ * `signedInTo` is read only once a drive is found: to compare a world's issuer,
+ * and to word the refusal of a drive's root (a damaged session file then only
+ * leaves the wording plain). A path outside any drive never reads it, so a damaged
+ * session file does not stop an ordinary `zero open`.
  */
 export function driveOpenArgs(
   args: string[],

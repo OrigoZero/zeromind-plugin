@@ -109,7 +109,7 @@ export async function openLocalGame(
   const options = parseLocalOpen(args, target);
   const game = resolveLocalGame(target);
   // A World Drive holds worlds; its folders are never a game's.
-  if (game.dir) assertOutsideDrive(game.dir);
+  if (game.dir) assertOutsideDrive(game.dir, undefined, "reopen");
   const { localEngineNamed, engineFlag } = await import("./local-engine.js");
   const running = localEngineNamed(game.name);
   if (running)
