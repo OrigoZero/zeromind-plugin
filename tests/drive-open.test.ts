@@ -615,7 +615,9 @@ describe("what zero open <path> checks and when", () => {
       /Drop --branch/,
     );
     const godot = driveWorld(marker({ runtime: "godot" }));
-    expect(() => driveOpenArgs([godot], SIGNED_IN)).toThrow(/Open a world of a Zero\/zero folder/);
+    expect(() => driveOpenArgs([godot], SIGNED_IN)).toThrow(
+      /Open a world in the drive's zero folder, or open this one with the tools of godot/,
+    );
     const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
     expect(() => driveOpenArgs([other], SIGNED_IN)).toThrow(
       /Run zero login for https:\/\/staging\.example\.com/,

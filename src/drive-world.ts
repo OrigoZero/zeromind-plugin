@@ -347,7 +347,7 @@ export function driveOpenArgs(
 
   if (marker.runtime !== "zero")
     throw new Error(
-      `${worldDir} is a world that runs on ${marker.runtime}; zero open starts Zero engines. Open a world of a Zero/zero folder of the drive, or open this one with the tools of ${marker.runtime}.`,
+      `${worldDir} is a world that runs on ${marker.runtime}; zero open starts Zero engines. Open a world in the drive's zero folder, or open this one with the tools of ${marker.runtime}.`,
     );
   const signedIn = typeof signedInTo === "function" ? signedInTo() : signedInTo;
   if (!sameIssuer(marker.issuer, signedIn))
