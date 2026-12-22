@@ -56,6 +56,9 @@ export const DRIVE_MARKER = ".zeromind-world.json";
 /** The file the drive writes into its root. */
 export const DRIVE_ROOT_MARKER = ".zeromind-drive.json";
 
+/** The runtime whose worlds `zero open` starts, and the name of their folder in the drive. */
+const DRIVE_RUNTIME = "zero";
+
 /** What the marker names about its world. */
 export type DriveMarker = {
   guid: string;
@@ -235,11 +238,11 @@ function driveRootRefusal(
  * and its root is quoted.
  */
 function openingAWorld(root: string, host: DriveHost): string {
-  const where = host.path.join(root, "<runtime>", "<world>");
+  const where = host.path.join(root, DRIVE_RUNTIME, "<world>");
   const forward = host.platform === "win32" ? root.replace(/\\/g, "/") : root;
   // The root is quoted (a path with a space or a parenthesis is one argument); the glob is not.
   const quotedRoot = `"${forward.replace(/[\\"$`]/g, "\\$&")}"`;
-  return `Open a world folder ${where} instead, found by its title or with grep -l "Title: <title>" ${quotedRoot}/<runtime>/*/WORLD.txt.`;
+  return `Open a world folder ${where} instead, found by its title or with grep -l "Title: <title>" ${quotedRoot}/${DRIVE_RUNTIME}/*/WORLD.txt.`;
 }
 
 /**
@@ -260,7 +263,7 @@ export function assertOutsideDrive(
   const where = hit.kind === "world" ? hit.worldDir : hit.root;
   const world =
     hit.kind === "drive"
-      ? `open a world folder ${host.path.join(hit.root, "<runtime>", "<world>")} with zero open`
+      ? `open a world folder ${host.path.join(hit.root, DRIVE_RUNTIME, "<world>")} with zero open`
       : `run zero open ${hit.worldDir}`;
   const instead =
     asked === "new"

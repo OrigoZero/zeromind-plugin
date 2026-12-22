@@ -57,7 +57,7 @@ dot), the engine installed once keeps working:
   `<root>/<runtime>/<world title>/<branch folder>/{committed,live}`, where `<root>`
   is the drive's folder, by default `%USERPROFILE%\Zero`, the one that holds
   `.zeromind-drive.json`; a world folder is found by its title with
-  `grep -l "Title: <title>" "<root>"/<runtime>/*/WORLD.txt`.
+  `grep -l "Title: <title>" "<root>"/zero/*/WORLD.txt`.
 - `zero update` installs the newest engine in place of the installed one and
   names the engines still running on the older version. `zero engine list` shows
   the installed versions, their sizes and the engines running from each; an

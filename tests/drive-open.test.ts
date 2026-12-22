@@ -680,7 +680,7 @@ function driveRoot(markerText = DRIVE_MARKER_TEXT()): string {
  * WORLD.txt files hold, and a path with forward slashes, which every shell takes.
  */
 const grepHint = (root: string): string =>
-  `grep -l "Title: <title>" "${root.replace(/\\/g, "/")}"/<runtime>/*/WORLD.txt`;
+  `grep -l "Title: <title>" "${root.replace(/\\/g, "/")}"/zero/*/WORLD.txt`;
 
 /** Whether `dir` is `path` or one of its ancestors, by whole path segments. */
 function isAncestorOrSelf(dir: string, path: string, pathModule: typeof posix): boolean {
@@ -702,7 +702,8 @@ describe("the root of the drive, and any folder above the worlds", () => {
       }
       expect(message).toMatch(refused);
       expect(message).toContain(root);
-      expect(message).toContain(join(root, "<runtime>", "<world>"));
+      expect(message).toContain(join(root, "zero", "<world>"));
+      expect(message).not.toContain("<runtime>");
       expect(message).toContain(grepHint(root));
     }
   });
@@ -733,6 +734,13 @@ describe("the root of the drive, and any folder above the worlds", () => {
     expect(() => driveOpenArgs([root], "https://origozero.ai/")).toThrow(refused);
   });
 
+  it("names the zero folder, not a <runtime> placeholder, in what to open for a game kept in the drive", () => {
+    const root = driveRoot();
+    expect(() => assertOutsideDrive(join(root, "zero", "mygame"))).toThrow(
+      `open a world folder ${join(root, "zero", "<world>")} with zero open`,
+    );
+  });
+
   it("is refused too when the marker is damaged, in one message that says what to open", () => {
     for (const text of ['{"kind":"other"}', "{ not json", '{"kind":"zeromind-drive"}']) {
       const root = driveRoot(text);
@@ -749,7 +757,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
         `${root} holds it, so ${root} is the root of a World Drive, not a world`,
       );
       expect(message).toContain(
-        `Open a world folder ${join(root, "<runtime>", "<world>")} instead`,
+        `Open a world folder ${join(root, "zero", "<world>")} instead`,
       );
       expect(message).toContain(grepHint(root));
       expect(message).not.toMatch(/does not name|is in a World Drive/);
@@ -804,7 +812,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
     it("names the root with backslashes", () => {
       const host = winDrive(winRoot);
       expect(() => driveOpenArgs(["D:\\Zero\\zero"], SIGNED_IN, host)).toThrow(
-        /D:\\Zero\\<runtime>\\<world>[\s\S]*grep -l "Title: <title>" "D:\/Zero"\/<runtime>\/\*\/WORLD\.txt\./,
+        /D:\\Zero\\zero\\<world>[\s\S]*grep -l "Title: <title>" "D:\/Zero"\/zero\/\*\/WORLD\.txt\./,
       );
     });
 
@@ -812,7 +820,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
       const spaced = "D:\\My $Drive (x86)\\Zero";
       const host = winDrive(spaced);
       expect(() => driveOpenArgs([spaced], SIGNED_IN, host)).toThrow(
-        'grep -l "Title: <title>" "D:/My \\$Drive (x86)/Zero"/<runtime>/*/WORLD.txt.',
+        'grep -l "Title: <title>" "D:/My \\$Drive (x86)/Zero"/zero/*/WORLD.txt.',
       );
     });
 
@@ -1049,7 +1057,7 @@ describe("zero open <path> through the CLI", () => {
       const ran = zero(["open", path]);
       expect(ran.code).toBe(1);
       expect(ran.err).toBe(
-        `zeromind: ${root} is a World Drive, not a world. Open a world folder ${join(root, "<runtime>", "<world>")} instead, found by its title or with ${grepHint(root)}.\n`,
+        `zeromind: ${root} is a World Drive, not a world. Open a world folder ${join(root, "zero", "<world>")} instead, found by its title or with ${grepHint(root)}.\n`,
       );
     }
   });
@@ -1096,7 +1104,7 @@ describe("what the docs say of the drive's folders", () => {
 
     it(`${name} gives a grep with the root quoted`, () => {
       const text = readFileSync(resolve(file), "utf8");
-      expect(text).toContain('grep -l "Title: <title>" "<root>"/<runtime>/*/WORLD.txt');
+      expect(text).toContain('grep -l "Title: <title>" "<root>"/zero/*/WORLD.txt');
     });
   }
 
