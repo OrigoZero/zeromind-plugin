@@ -644,11 +644,21 @@ describe("what zero open <path> checks and when", () => {
       /Open a world in the drive's zero folder, or open this one with the tools of godot/,
     );
     const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
-    expect(() => driveOpenArgs([other], SIGNED_IN)).toThrow(
-      /Sign in to https:\/\/staging\.example\.com with ZEROMIND_ISSUER=https:\/\/staging\.example\.com zero login, or open a world of https:\/\/origozero\.ai/,
-    );
-    // Not the bare "Run zero login for <issuer>", which is no command: zero login takes no issuer.
-    expect(() => driveOpenArgs([other], SIGNED_IN)).not.toThrow(/Run zero login for/);
+    // zero login takes no issuer and does not keep one: the variable names the ZeroMind in the
+    // shell that sets it, so both shells' forms are given and it stays set for zero open.
+    let refusal = "";
+    try {
+      driveOpenArgs([other], SIGNED_IN);
+    } catch (error) {
+      refusal = (error as Error).message;
+    }
+    expect(refusal).toContain("export ZEROMIND_ISSUER=https://staging.example.com");
+    expect(refusal).toContain('$env:ZEROMIND_ISSUER = "https://staging.example.com"');
+    expect(refusal).toMatch(/run zero login/);
+    expect(refusal).toMatch(/every shell that runs zero open/);
+    expect(refusal).toMatch(/or open a world of https:\/\/origozero\.ai\.$/);
+    // Not the bare "Run zero login for <issuer>", which is no command.
+    expect(refusal).not.toMatch(/Run zero login for|Sign in to .* with ZEROMIND_ISSUER=\S+ zero login/);
     const broken = driveWorld("{");
     expect(() => driveOpenArgs([broken], SIGNED_IN)).toThrow(/restart the drive/);
   });

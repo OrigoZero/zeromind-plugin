@@ -372,7 +372,7 @@ export function driveOpenArgs(
   const signedIn = typeof signedInTo === "function" ? signedInTo() : signedInTo;
   if (!sameIssuer(marker.issuer, signedIn))
     throw new Error(
-      `${worldDir} is a world in ${marker.issuer}; this CLI is signed in to ${signedIn}. Sign in to ${marker.issuer} with ZEROMIND_ISSUER=${marker.issuer} zero login, or open a world of ${signedIn}.`,
+      `${worldDir} is a world in ${marker.issuer}; this CLI is signed in to ${signedIn}. To open it, set ZEROMIND_ISSUER to ${marker.issuer} and run zero login in the same shell (bash: export ZEROMIND_ISSUER=${marker.issuer}; PowerShell: $env:ZEROMIND_ISSUER = "${marker.issuer}"). zero login does not keep the ZeroMind, so set the variable in every shell that runs zero open, or open a world of ${signedIn}.`,
     );
 
   let branchFolder: string | undefined;
