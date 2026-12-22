@@ -352,7 +352,7 @@ export function driveOpenArgs(
   const signedIn = typeof signedInTo === "function" ? signedInTo() : signedInTo;
   if (!sameIssuer(marker.issuer, signedIn))
     throw new Error(
-      `${worldDir} is a world in ${marker.issuer}; this CLI is signed in to ${signedIn}. Run zero login for ${marker.issuer} (ZEROMIND_ISSUER names the ZeroMind a shell uses), or open a world of ${signedIn}.`,
+      `${worldDir} is a world in ${marker.issuer}; this CLI is signed in to ${signedIn}. Sign in to ${marker.issuer} with ZEROMIND_ISSUER=${marker.issuer} zero login, or open a world of ${signedIn}.`,
     );
 
   let branchFolder: string | undefined;

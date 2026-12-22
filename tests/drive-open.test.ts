@@ -620,8 +620,10 @@ describe("what zero open <path> checks and when", () => {
     );
     const other = driveWorld(marker({ issuer: "https://staging.example.com" }));
     expect(() => driveOpenArgs([other], SIGNED_IN)).toThrow(
-      /Run zero login for https:\/\/staging\.example\.com/,
+      /Sign in to https:\/\/staging\.example\.com with ZEROMIND_ISSUER=https:\/\/staging\.example\.com zero login, or open a world of https:\/\/origozero\.ai/,
     );
+    // Not the bare "Run zero login for <issuer>", which is no command: zero login takes no issuer.
+    expect(() => driveOpenArgs([other], SIGNED_IN)).not.toThrow(/Run zero login for/);
     const broken = driveWorld("{");
     expect(() => driveOpenArgs([broken], SIGNED_IN)).toThrow(/restart the drive/);
   });
