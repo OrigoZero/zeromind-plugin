@@ -680,7 +680,7 @@ function driveRoot(markerText = DRIVE_MARKER_TEXT()): string {
  * WORLD.txt files hold, and a path with forward slashes, which every shell takes.
  */
 const grepHint = (root: string): string =>
-  `grep -l "Title: <title>" ${root.replace(/\\/g, "/")}/<runtime>/*/WORLD.txt`;
+  `grep -l "Title: <title>" "${root.replace(/\\/g, "/")}"/<runtime>/*/WORLD.txt`;
 
 /** Whether `dir` is `path` or one of its ancestors, by whole path segments. */
 function isAncestorOrSelf(dir: string, path: string, pathModule: typeof posix): boolean {
@@ -804,7 +804,15 @@ describe("the root of the drive, and any folder above the worlds", () => {
     it("names the root with backslashes", () => {
       const host = winDrive(winRoot);
       expect(() => driveOpenArgs(["D:\\Zero\\zero"], SIGNED_IN, host)).toThrow(
-        /D:\\Zero\\<runtime>\\<world>[\s\S]*grep -l "Title: <title>" D:\/Zero\/<runtime>\/\*\/WORLD\.txt\./,
+        /D:\\Zero\\<runtime>\\<world>[\s\S]*grep -l "Title: <title>" "D:\/Zero"\/<runtime>\/\*\/WORLD\.txt\./,
+      );
+    });
+
+    it("quotes the root in the grep hint, so a root with a space, a parenthesis or a $ is one argument", () => {
+      const spaced = "D:\\My $Drive (x86)\\Zero";
+      const host = winDrive(spaced);
+      expect(() => driveOpenArgs([spaced], SIGNED_IN, host)).toThrow(
+        'grep -l "Title: <title>" "D:/My \\$Drive (x86)/Zero"/<runtime>/*/WORLD.txt.',
       );
     });
 
@@ -1084,6 +1092,11 @@ describe("what the docs say of the drive's folders", () => {
       expect(text).toContain(layout);
       expect(text).toContain(root);
       expect(text).not.toContain("<root>/Zero/");
+    });
+
+    it(`${name} gives a grep with the root quoted`, () => {
+      const text = readFileSync(resolve(file), "utf8");
+      expect(text).toContain('grep -l "Title: <title>" "<root>"/<runtime>/*/WORLD.txt');
     });
   }
 

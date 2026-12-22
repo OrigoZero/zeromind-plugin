@@ -231,13 +231,15 @@ function driveRootRefusal(
 /**
  * What to open instead of a drive's root: a world folder, found by its title or by
  * a grep for the title in the worlds' WORLD.txt files. The grep path is written with
- * forward slashes, which every shell that has grep takes (Git Bash eats a backslash).
+ * forward slashes, which every shell that has grep takes (Git Bash eats a backslash),
+ * and its root is quoted.
  */
 function openingAWorld(root: string, host: DriveHost): string {
   const where = host.path.join(root, "<runtime>", "<world>");
-  const find = host.path.join(root, "<runtime>", "*", "WORLD.txt");
-  const forward = host.platform === "win32" ? find.replace(/\\/g, "/") : find;
-  return `Open a world folder ${where} instead, found by its title or with grep -l "Title: <title>" ${forward}.`;
+  const forward = host.platform === "win32" ? root.replace(/\\/g, "/") : root;
+  // The root is quoted (a path with a space or a parenthesis is one argument); the glob is not.
+  const quotedRoot = `"${forward.replace(/[\\"$`]/g, "\\$&")}"`;
+  return `Open a world folder ${where} instead, found by its title or with grep -l "Title: <title>" ${quotedRoot}/<runtime>/*/WORLD.txt.`;
 }
 
 /**
