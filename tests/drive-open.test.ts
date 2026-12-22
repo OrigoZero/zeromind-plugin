@@ -180,6 +180,23 @@ describe("a path the drive world refuses", () => {
     expect(driveOpenArgs([noApi], SIGNED_IN)).toEqual([GUID]);
   });
 
+  it("compares the scheme and host of the issuers without regard to case", () => {
+    // A site's scheme and host are case-insensitive; a session file may hold either spelling.
+    const upper = driveWorld(marker({ issuer: "https://OrigoZero.ai" }));
+    expect(driveOpenArgs([upper], "https://origozero.ai")).toEqual([GUID]);
+    expect(driveOpenArgs([world], "HTTPS://OrigoZero.AI/")).toEqual([GUID]);
+    // The root of the drive compares the same way.
+    const root = driveRoot(DRIVE_MARKER_TEXT("https://OrigoZero.ai"));
+    expect(() => driveOpenArgs([root], "https://origozero.ai")).toThrow(
+      /^[^]*is a World Drive, not a world\. /,
+    );
+    expect(() => driveOpenArgs([root], "https://origozero.ai")).not.toThrow(/signed in to/);
+    // A different host is still a different ZeroMind.
+    expect(() => driveOpenArgs([upper], "https://staging.example.com")).toThrow(
+      /is a world in https:\/\/OrigoZero\.ai; this CLI is signed in to https:\/\/staging\.example\.com/,
+    );
+  });
+
   it("refuses a marker with no issuer, naming the file", () => {
     const noIssuer = driveWorld(marker({ issuer: undefined }));
     expect(() => driveOpenArgs([noIssuer], SIGNED_IN)).toThrow(

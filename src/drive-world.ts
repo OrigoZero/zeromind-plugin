@@ -263,9 +263,23 @@ export function assertOutsideDrive(
   );
 }
 
-/** An issuer as it is compared: its trailing slashes dropped, nothing else. */
-const sameIssuer = (a: string, b: string): boolean =>
-  a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+/**
+ * An issuer as it is compared: its origin, since a site's scheme and host are
+ * case-insensitive and a trailing slash names the same site. Text that is no URL
+ * is compared as written, less trailing slashes.
+ */
+const issuerKey = (issuer: string): string => {
+  const written = issuer.replace(/\/+$/, "");
+  try {
+    const { origin } = new URL(issuer);
+    // A URL with no origin (not http or https) is compared as written.
+    return origin === "null" ? written : origin;
+  } catch {
+    return written;
+  }
+};
+
+const sameIssuer = (a: string, b: string): boolean => issuerKey(a) === issuerKey(b);
 
 /** Where in `args` `zero open` takes its world or path from. */
 function targetIndex(args: string[]): number | undefined {
