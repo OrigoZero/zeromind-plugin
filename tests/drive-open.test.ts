@@ -1,11 +1,19 @@
 // `zero open <path>` for a path on the World Drive. A fake drive tree stands in
-// for the mount: `<root>/Zero/zero/<world title>/<branch folder>/{committed,live}`
+// for the mount: `<root>/zero/<world title>/<branch folder>/{committed,live}`, the root there named Zero
 // with the `.zeromind-world.json` marker in the world folder. The resolver is
 // checked on its own, and the command through the built CLI, which refuses or
 // prints its target before any engine starts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { posix, win32, join, resolve } from "node:path";
 import {
@@ -1047,5 +1055,31 @@ describe("zero open <path> through the CLI", () => {
     // Taken for a game on this computer, whose engine cannot start here.
     expect(ran.err).not.toMatch(/branch folder|World Drive|runs on/);
     expect(ran.err).not.toMatch(/Unexpected open argument/);
+  });
+});
+
+describe("what the docs say of the drive's folders", () => {
+  const layout = "`<root>/<runtime>/<world title>/<branch folder>/{committed,live}`";
+  const root = "by default `%USERPROFILE%\\Zero`";
+  const docs: Record<string, string> = {
+    "README.md": "README.md",
+    "the skill": "agent-skill/zero-engine/SKILL.md",
+    "its ChatGPT copy": "dist-publishing/chatgpt-plugin/skills/zero-engine/SKILL.md",
+    "its Grok copy": "dist-publishing/grok-plugin/skills/zero-engine/SKILL.md",
+  };
+
+  for (const [name, file] of Object.entries(docs)) {
+    it(`${name} gives <root> one meaning: the drive's folder, holding the runtime folders`, () => {
+      const text = readFileSync(resolve(file), "utf8");
+      expect(text).toContain(layout);
+      expect(text).toContain(root);
+      expect(text).not.toContain("<root>/Zero/");
+    });
+  }
+
+  it("the resolver's header gives the same layout", () => {
+    const text = readFileSync(resolve("src/drive-world.ts"), "utf8");
+    expect(text).toContain("`<root>/<runtime>/<world title>/<branch folder>/{committed,live}`");
+    expect(text).not.toContain("<root>/Zero/");
   });
 });

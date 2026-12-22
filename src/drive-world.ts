@@ -1,6 +1,7 @@
 // `zero open <path>` for a path on the World Drive: the drive mounts a person's
-// worlds as folders, `<root>/Zero/<runtime>/<world title>/<branch folder>/{committed,live}`,
-// and each world folder holds a read-only `.zeromind-world.json` naming the
+// worlds as folders, `<root>/<runtime>/<world title>/<branch folder>/{committed,live}`
+// (`<root>` is the drive's folder, by default `%USERPROFILE%\Zero`, the one that holds
+// `.zeromind-drive.json`), and each world folder holds a read-only `.zeromind-world.json` naming the
 // world (only its guid, runtime, issuer and branches are read; other fields are
 // ignored). A path at or below such a folder opens that world on that branch.
 //
