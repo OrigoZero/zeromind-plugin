@@ -22,6 +22,7 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { dataDir } from "./config.js";
+import { assertOutsideDrive } from "./drive-world.js";
 import { engineId } from "./local-engine.js";
 
 /** A game kept on this computer. */
@@ -143,6 +144,8 @@ export function gameFolder(name: string, dir: string | undefined, cwd = process.
       : holdsGames(cwd)
         ? resolve(cwd, engineId(name))
         : join(dataDir(), "game-folders", engineId(name));
+  // A World Drive holds worlds; a game never starts in one.
+  assertOutsideDrive(path);
   if (existsSync(path)) {
     if (!statSync(path).isDirectory())
       throw new Error(`${path} is a file; a game keeps its world in a folder (--dir <folder>).`);

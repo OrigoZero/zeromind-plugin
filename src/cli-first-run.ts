@@ -1014,6 +1014,11 @@ export async function startGame(
   context: string | undefined,
   log: (line: string) => void,
 ): Promise<StartedGame> {
+  // A folder named for the game is never in a World Drive, signed in or not.
+  if (options.dir !== undefined) {
+    const { assertOutsideDrive } = await import("./drive-world.js");
+    assertOutsideDrive(resolve(options.dir));
+  }
   let local = Boolean(options.offline);
   let live: GuestLive | undefined;
   if (!local) {
