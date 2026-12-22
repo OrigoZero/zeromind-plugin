@@ -227,11 +227,16 @@ function driveRootRefusal(
   return new Error(`${hit.root} is a World Drive, not a world. ${opening}`);
 }
 
-/** What to open instead of a drive's root. */
+/**
+ * What to open instead of a drive's root: a world folder, found by its title or by
+ * a grep for the title in the worlds' WORLD.txt files. The grep path is written with
+ * forward slashes, which every shell that has grep takes (Git Bash eats a backslash).
+ */
 function openingAWorld(root: string, host: DriveHost): string {
   const where = host.path.join(root, "<runtime>", "<world>");
   const find = host.path.join(root, "<runtime>", "*", "WORLD.txt");
-  return `Open a world folder ${where} instead, found by its title or with grep ${find}.`;
+  const forward = host.platform === "win32" ? find.replace(/\\/g, "/") : find;
+  return `Open a world folder ${where} instead, found by its title or with grep -l "Title: <title>" ${forward}.`;
 }
 
 /**

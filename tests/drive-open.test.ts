@@ -657,6 +657,13 @@ function driveRoot(markerText = DRIVE_MARKER_TEXT()): string {
   return root;
 }
 
+/**
+ * The grep a refusal offers for finding a world by its title: a pattern the
+ * WORLD.txt files hold, and a path with forward slashes, which every shell takes.
+ */
+const grepHint = (root: string): string =>
+  `grep -l "Title: <title>" ${root.replace(/\\/g, "/")}/<runtime>/*/WORLD.txt`;
+
 /** Whether `dir` is `path` or one of its ancestors, by whole path segments. */
 function isAncestorOrSelf(dir: string, path: string, pathModule: typeof posix): boolean {
   const between = pathModule.relative(dir, path);
@@ -678,7 +685,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
       expect(message).toMatch(refused);
       expect(message).toContain(root);
       expect(message).toContain(join(root, "<runtime>", "<world>"));
-      expect(message).toContain(join(root, "<runtime>", "*", "WORLD.txt"));
+      expect(message).toContain(grepHint(root));
     }
   });
 
@@ -726,7 +733,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
       expect(message).toContain(
         `Open a world folder ${join(root, "<runtime>", "<world>")} instead`,
       );
-      expect(message).toContain(`grep ${join(root, "<runtime>", "*", "WORLD.txt")}`);
+      expect(message).toContain(grepHint(root));
       expect(message).not.toMatch(/does not name|is in a World Drive/);
     }
   });
@@ -779,7 +786,7 @@ describe("the root of the drive, and any folder above the worlds", () => {
     it("names the root with backslashes", () => {
       const host = winDrive(winRoot);
       expect(() => driveOpenArgs(["D:\\Zero\\zero"], SIGNED_IN, host)).toThrow(
-        /D:\\Zero\\<runtime>\\<world>[\s\S]*D:\\Zero\\<runtime>\\\*\\WORLD\.txt/,
+        /D:\\Zero\\<runtime>\\<world>[\s\S]*grep -l "Title: <title>" D:\/Zero\/<runtime>\/\*\/WORLD\.txt\./,
       );
     });
 
@@ -1016,7 +1023,7 @@ describe("zero open <path> through the CLI", () => {
       const ran = zero(["open", path]);
       expect(ran.code).toBe(1);
       expect(ran.err).toBe(
-        `zeromind: ${root} is a World Drive, not a world. Open a world folder ${join(root, "<runtime>", "<world>")} instead, found by its title or with grep ${join(root, "<runtime>", "*", "WORLD.txt")}.\n`,
+        `zeromind: ${root} is a World Drive, not a world. Open a world folder ${join(root, "<runtime>", "<world>")} instead, found by its title or with ${grepHint(root)}.\n`,
       );
     }
   });

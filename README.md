@@ -53,7 +53,10 @@ dot), the engine installed once keeps working:
   names match without regard to case on Windows and macOS. The drive's root
   (its `.zeromind-drive.json`) and the runtime folders are no world and no game
   folder: `zero open` refuses them, and `zero new` never keeps a game inside the
-  drive.
+  drive. A world folder is found by its title with
+  `grep -l "Title: <title>" <root>/<runtime>/*/WORLD.txt`, where `<root>` is the
+  drive's folder (by default `%USERPROFILE%\Zero`), the one that holds
+  `.zeromind-drive.json`.
 - `zero update` installs the newest engine in place of the installed one and
   names the engines still running on the older version. `zero engine list` shows
   the installed versions, their sizes and the engines running from each; an
