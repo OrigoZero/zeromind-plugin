@@ -1,9 +1,11 @@
 // `zeromind upload <path> --world <name-or-guid> [--to <vfs dir>]`
 //
 // Copies bytes from this machine into a world's engine VFS: one file, or a
-// folder whose relative layout is preserved under the destination. The bytes
-// go from disk to `write_file` as base64, so a whole asset pack moves without
-// ever passing through an agent's context window.
+// folder whose relative layout is preserved under the destination. Each file
+// goes from disk to the engine as one `write_file`, or past one window as
+// `vfs_put` windows read from disk one at a time (`windowed-write.ts`), so a
+// file of any size moves at the speed of the link without ever passing
+// through an agent's context window.
 
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -11,6 +13,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { McpHttpClient } from "./mcp-client.js";
 import { remoteUrl } from "./server-spec.js";
 import { cliBearer } from "./cli-agent.js";
+import { writeInWindows, type WindowCaller } from "./windowed-write.js";
 
 /** Total bytes one upload may move (256 MiB), across a whole folder. */
 export const DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
@@ -22,9 +25,7 @@ const MAX_DEPTH = 64;
 export const DEFAULT_VFS_DIR = "/source";
 
 /** Only the part of the client an upload uses, so a test can drive it. */
-export type ToolCaller = {
-  callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
-};
+export type ToolCaller = WindowCaller;
 
 export type UploadOptions = {
   client: ToolCaller;
@@ -119,15 +120,11 @@ export const uploadToWorld = async (opts: UploadOptions): Promise<UploadResult> 
   let bytes = 0;
   for (const { rel } of entries) {
     const dest = joinVfs(to, rel);
-    const content = await fs.readFile(join(root, rel));
-    const wrote = await opts.client.callTool("write_file", {
-      path: dest,
-      content_b64: content.toString("base64"),
-    });
-    if (wrote.isError) {
-      throw new Error(`'${dest}' after ${files.length} file(s): ${wrote.text}`);
+    const wrote = await writeInWindows(opts.client, { file: join(root, rel) }, { path: dest }, opts.out);
+    if (wrote.outcome.isError) {
+      throw new Error(`'${dest}' after ${files.length} file(s): ${wrote.outcome.text}`);
     }
-    bytes += content.length;
+    bytes += wrote.bytes;
     files.push(dest);
     opts.out(dest);
   }
