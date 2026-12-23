@@ -63,6 +63,15 @@ export class MockState {
   /** When set, `write_file` refuses with this text once the given number of
    *  writes have been accepted — a world half-written, as it happens. */
   writeRefusal?: { after: number; text: string };
+  /** The `vfs_put` uploads part way through, by upload id, as the engine holds them. */
+  vfsPutStaged = new Map<string, { path: string; size: number; bytes: Buffer }>();
+  /** Every `vfs_put` window the `/mcp` surface took, in order. */
+  vfsPutWindows: Array<{ upload: string; offset: number; length: number }> = [];
+  /** When set, the answer to the `vfs_put` window with this index (counted from 0)
+   *  is lost after the window was taken, as a dropped connection loses it. */
+  vfsPutLoseAnswerAt?: number;
+  /** When true, `/mcp` forwards no `vfs_put`, as a ZeroMind that predates it. */
+  vfsPutUnknown?: boolean;
   /** When set, an install's Nth link-status poll while unlinked auto-approves it, standing in for a human completing the browser flow. */
   approveAfterPolls?: number;
   /** POST /v1/issues submissions, recorded for test assertions. */
@@ -227,6 +236,42 @@ export const buildServer = (state: MockState): Server =>
           const filePath = String(args.path ?? "");
           const contentB64 = String(args.content_b64 ?? "");
           state.mcpWrites.push({ path: filePath, content_b64: contentB64 });
+          return answer(`wrote ${filePath}`);
+        }
+        if (tool === "vfs_put" && !state.vfsPutUnknown) {
+          if (!state.mcpConnectedWorld) return answer("not connected to a world", true);
+          const upload = String(args.upload ?? "");
+          const filePath = String(args.path ?? "");
+          const offset = Number(args.offset ?? 0);
+          const size = Number(args.size ?? 0);
+          const window = Buffer.from(String(args.data ?? ""), "base64");
+          const index = state.vfsPutWindows.length;
+          state.vfsPutWindows.push({ upload, offset, length: window.length });
+          // As the engine stages them: a window at or before the bytes held
+          // adds only its bytes past them.
+          let staged = state.vfsPutStaged.get(upload);
+          if (!staged || staged.path !== filePath || staged.size !== size) {
+            if (offset !== 0) {
+              return answer(`upload '${upload}' holds nothing to continue at byte ${offset} of '${filePath}'`, true);
+            }
+            staged = { path: filePath, size, bytes: Buffer.alloc(0) };
+            state.vfsPutStaged.set(upload, staged);
+          }
+          if (offset > staged.bytes.length) {
+            state.vfsPutStaged.delete(upload);
+            return answer(`upload '${upload}' holds ${staged.bytes.length} bytes of '${filePath}', and this window starts at byte ${offset}`, true);
+          }
+          staged.bytes = Buffer.concat([staged.bytes, window.subarray(staged.bytes.length - offset)]);
+          if (state.vfsPutLoseAnswerAt === index) {
+            res.writeHead(502);
+            res.end("bad gateway");
+            return;
+          }
+          if (staged.bytes.length < size) {
+            return answer(JSON.stringify({ upload, received: staged.bytes.length, size }));
+          }
+          state.vfsPutStaged.delete(upload);
+          state.mcpWrites.push({ path: filePath, content_b64: staged.bytes.toString("base64") });
           return answer(`wrote ${filePath}`);
         }
         return answer(`unknown tool: ${tool}`, true);
