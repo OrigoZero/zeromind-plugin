@@ -640,6 +640,19 @@ async function zmCommand(
   }
 }
 
+/** A `zm commit` refused because nothing was staged: what the world holds is already committed. */
+const emptyStage = (text: string) => /cannot commit an empty stage|cannot seal an empty stage/.test(text);
+
+/** The scenes `zm status` lists as holding live edits no save has written into them, one line each. */
+function unsavedSceneEdits(status: string): string[] {
+  const lines = status.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("Scene edits not saved into their scenes"));
+  if (at < 0) return [];
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((line) => !line.startsWith("  "));
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
 async function commitAndPush(
   message: string,
   runShell: RunShell,
@@ -652,9 +665,17 @@ async function commitAndPush(
   // `zm status` ends a clean report with git's own line.
   if (!/nothing to commit/.test(status.stdout)) {
     const commit = await zmCommand(runShell, `zm commit -m ${shellQuote(message)}`, log, reconnectWaitMs);
-    if (commit.exitCode !== 0)
-      throw new Error(`zm commit failed: ${(commit.stderr || commit.stdout).trim()}`);
-    log(commit.stdout.trim().split("\n")[0] ?? "Committed.");
+    if (commit.exitCode === 0) log(commit.stdout.trim().split("\n")[0] ?? "Committed.");
+    else if (emptyStage(commit.stderr + commit.stdout)) {
+      log("Nothing new to commit; pushing what is committed.");
+      const unsaved = unsavedSceneEdits(status.stdout);
+      if (unsaved.length)
+        log(
+          `Left out, because no save has written them into their scene:\n${unsaved.join("\n")}\n` +
+            "To publish them, save the open scene in edit mode (layers.active:save(), with zero run) and publish again; " +
+            "to drop them, run zm restore <scene> in the engine's shell.",
+        );
+    } else throw new Error(`zm commit failed: ${(commit.stderr || commit.stdout).trim()}`);
   } else log("Nothing new to commit; pushing what is committed.");
   const push = await zmCommand(runShell, "zm push", log, reconnectWaitMs);
   if (push.exitCode !== 0)
