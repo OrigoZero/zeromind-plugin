@@ -130,6 +130,46 @@ it("publishes: commits what changed, pushes, takes the world out of draft and na
   );
 });
 
+it("pushes what is committed when the only change is a scene's unsaved edits, and names them", async () => {
+  const shell: string[] = [];
+  const status =
+    "nothing to stage\non branch main\nup to date with 'origin/main' (as of last fetch)\n\n" +
+    "Scene edits not saved into their scenes (autosave overlay): 1 file(s) - zm restore <scene> discards a scene's, zm restore . every change\n" +
+    "  /zero/source/scenes/main.scene: 1 file(s)\n";
+  const run = async (command: string) => {
+    shell.push(command);
+    if (command.startsWith("zm commit"))
+      return {
+        stdout: "",
+        stderr:
+          "__exec_186:1: world.commit: stage_commit: the staging area this commit was to freeze holds nothing — ... (original: stage_commit: procedure error: cannot commit an empty stage)",
+        exitCode: 1,
+      };
+    return { stdout: command.includes("status") ? status : "pushed\n", stderr: "", exitCode: 0 };
+  };
+  const client = { callTool: async () => ok({ pinned: "s1", sessions: [{ session_id: "s1", world_guid: "w" }] }) };
+  // The same again: a second publish with nothing new succeeds like the first.
+  for (let round = 0; round < 2; round++) {
+    shell.length = 0;
+    const lines: string[] = [];
+    await publishWorld(client, { message: "two", keepDraft: true }, run, (l) => lines.push(l));
+    expect(shell).toEqual(["zm add . && zm status", "zm commit -m 'two'", "zm push"]);
+    const said = lines.join("\n");
+    expect(said).toContain("pushing what is committed");
+    expect(said).toContain("/zero/source/scenes/main.scene: 1 file(s)");
+    expect(said).toContain("layers.active:save()");
+    expect(said).toContain("zm restore");
+  }
+  // Any other refusal of the commit still ends the publish.
+  const refused = async (command: string) =>
+    command.startsWith("zm commit")
+      ? { stdout: "", stderr: "world.commit: refusing: a reference is stale", exitCode: 1 }
+      : { stdout: status, stderr: "", exitCode: 0 };
+  await expect(publishWorld(client, { message: "m", keepDraft: true }, refused, () => {})).rejects.toThrow(
+    "zm commit failed: world.commit: refusing: a reference is stale",
+  );
+});
+
 it("quotes for the engine's shell", () => {
   expect(shellQuote("a b")).toBe("'a b'");
   expect(shellQuote("it's")).toBe("'it'\\''s'");
