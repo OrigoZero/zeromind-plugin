@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import {
   localEngineStatePath,
   localOutcome,
   runningLocalEngine,
+  stoppedLocalEngines,
   type LocalEngine,
 } from "../src/local-engine.js";
 
@@ -394,8 +396,6 @@ it("an engine that stops itself after an idle period says why, and what brings i
   const deadline = Date.now() + 10_000;
   while (local.runningLocalEngines().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
   expect(local.runningLocalEngines()).toEqual([]);
-  // The keeper writes the stop after the process ends; wait for its record.
-  while (!local.stoppedLocalEngines().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
   expect(local.stoppedLocalEngines()).toEqual([
     expect.objectContaining({ name: "My Game", dir: game, stopped: "it stopped itself: no tool call for 60 minutes" }),
   ]);
@@ -404,4 +404,49 @@ it("an engine that stops itself after an idle period says why, and what brings i
   );
   // Asked for no engine by name, a command finds none running.
   expect(local.chooseLocalEngine()).toBeUndefined();
+}, 30_000);
+
+it("asked between an engine's end and its keeper's word on it, answers with the keeper's word", () => {
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const engine = { id: "mine", name: "Mine", pid: gone, port: 1, token: "t", softwareRendering: false, log: "log", startedAt: "" };
+  // A keeper that says why its engine ended a moment after the engine has.
+  const why = "it stopped itself: no tool call for 60 minutes";
+  const record = JSON.stringify({ id: "mine", name: "Mine", stopped: why, stoppedAt: "now", log: "log" });
+  const keeper = spawn(
+    process.execPath,
+    ["-e", "setTimeout(() => require('fs').writeFileSync(process.argv[1], process.argv[2]), 700)", localEngineStatePath("mine"), record],
+    { stdio: "ignore" },
+  );
+  writeState({ ...engine, keeper: keeper.pid! });
+  expect(stoppedLocalEngines()).toEqual([expect.objectContaining({ name: "Mine", stopped: why })]);
+
+  // With the keeper gone too, nobody is left to say why.
+  writeState({ ...engine, keeper: gone });
+  expect(stoppedLocalEngines()).toEqual([
+    expect.objectContaining({ stopped: "its process is gone (the computer restarted, or it was ended)" }),
+  ]);
+});
+
+it("keeps the reason an engine gave when it is read after the engine's process has ended", async () => {
+  const local = await import("../dist/local-engine.js");
+  const { chmodSync } = await import("node:fs");
+  const binary = join(dir, "late-engine");
+  // Its last line reaches the keeper 300 ms after its process ended.
+  writeFileSync(
+    binary,
+    `#!${process.execPath}
+console.log("ZERO_SUBCLIENT_READY " + process.env.ZERO_SUBCLIENT_LINK_SECRET + " port=1");
+setTimeout(() => {
+  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => console.log('[INFO] [idle-exit] stopping: no tool call for 5 minutes'), 300)"], { stdio: ["ignore", "inherit", "ignore"] });
+  process.exit(0);
+}, 1000);
+`,
+  );
+  chmodSync(binary, 0o755);
+  await local.startLocalEngine({ name: "Late", binary, softwareRendering: true, width: 64, height: 36, waitMs: 20_000 }, process.env, () => {});
+  const deadline = Date.now() + 10_000;
+  while (local.runningLocalEngines().length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  expect(local.stoppedLocalEngines()).toEqual([
+    expect.objectContaining({ name: "Late", stopped: "it stopped itself: no tool call for 5 minutes" }),
+  ]);
 }, 30_000);
