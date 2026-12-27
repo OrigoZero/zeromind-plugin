@@ -156,6 +156,27 @@ function readState(id: string): State | undefined {
   }
 }
 
+/** How long a keeper that outlives its engine is given to state why the engine ended. */
+const KEEPER_STATES_END_MS = 5_000;
+
+/**
+ * What engine `id`'s keeper states, once it has stated the engine's end. The
+ * keeper writes why the engine stopped just after the engine's process has
+ * ended, so while the engine is gone and its keeper still runs, the reason is
+ * on its way and this waits for it.
+ */
+function settledState(id: string): State | undefined {
+  const deadline = Date.now() + KEEPER_STATES_END_MS;
+  for (;;) {
+    const state = readState(id);
+    if (!state || !("port" in state) || same(state.pid, state.pidStart)) return state;
+    // A keeper that has ended has written all it will, perhaps since the read above.
+    if (!same(state.keeper, state.keeperStart)) return readState(id);
+    if (Date.now() > deadline) return state;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
+
 /** The ids of the engines that have a folder here. */
 function engineIds(): string[] {
   try {
@@ -184,12 +205,13 @@ export function runningLocalEngines(): LocalEngine[] {
 /**
  * The local engines that served and have stopped, each with why. An engine
  * whose processes ended without the keeper saying so (the computer restarted)
- * is stopped too.
+ * is stopped too. Asked just as an engine ends, it answers once the engine's
+ * keeper has said why.
  */
 export function stoppedLocalEngines(): StoppedEngine[] {
   const stopped: StoppedEngine[] = [];
   for (const id of engineIds()) {
-    const state = readState(id);
+    const state = settledState(id);
     if (!state) continue;
     if ("stopped" in state) stopped.push(state);
     else if ("port" in state && !same(state.pid, state.pidStart))

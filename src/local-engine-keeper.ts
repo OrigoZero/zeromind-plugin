@@ -121,7 +121,13 @@ engine.on("error", (error) => {
   state({ id: spec.id, name: spec.name, exited: error.message, log: spec.log });
   process.exit(1);
 });
-engine.on("exit", (code, signal) => {
+/** How long what the ended engine wrote is read for, when a process it started holds its output open. */
+const LAST_OUTPUT_MS = 1_000;
+let ended = false;
+/** State how the engine ended, and end. */
+function end(code: number | null, signal: NodeJS.Signals | null): void {
+  if (ended) return;
+  ended = true;
   if (!announced) state({ id: spec.id, name: spec.name, exited: code ?? signal ?? "unknown", log: spec.log });
   else
     stopped(
@@ -132,7 +138,11 @@ engine.on("exit", (code, signal) => {
           : `its process ended (${signal ? `signal ${signal}` : `exit ${code}`})`,
     );
   log.end(() => process.exit(0));
-});
+}
+// The engine's last lines, its own reason among them, can still be unread when
+// its process ends; `close` comes once they are read.
+engine.on("close", end);
+engine.on("exit", (code, signal) => setTimeout(() => end(code, signal), LAST_OUTPUT_MS));
 /** Whether this keeper was asked to end the engine. */
 let closing = false;
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
