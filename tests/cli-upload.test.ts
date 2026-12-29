@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vites
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { startMockServer, type MockServerHandle } from "../tools/mock-zeromind/index.js";
 
@@ -63,6 +64,84 @@ describe("zeromind upload", () => {
     server.state.mcpConnectedWorld = undefined;
     server.state.connectRefusal = undefined;
     server.state.writeRefusal = undefined;
+    server.state.vfsPutStaged.clear();
+    server.state.vfsPutWindows = [];
+    server.state.vfsPutLoseAnswerAt = undefined;
+    server.state.vfsPutUnknown = undefined;
+  });
+
+  /** A file of `bytes` random bytes in a folder of its own, removed by the caller. */
+  const bigFile = (bytes: number): { dir: string; file: string; content: Buffer } => {
+    const dir = mkdtempSync(join(tmpdir(), "zm-upload-big-"));
+    const file = join(dir, "big.glb");
+    const content = randomBytes(bytes);
+    writeFileSync(file, content);
+    return { dir, file, content };
+  };
+
+  const quietly = async (run: () => Promise<void>): Promise<string> => {
+    const printed: string[] = [];
+    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      printed.push(String(chunk));
+      return true;
+    });
+    try {
+      await run();
+    } finally {
+      write.mockRestore();
+    }
+    return printed.join("");
+  };
+
+  it("sends a file past one window as vfs_put windows read from disk, byte for byte", async () => {
+    const { runUploadCli } = await import("../src/cli-upload.js");
+    const { WINDOW_BYTES } = await import("../src/windowed-write.js");
+    const { dir, file, content } = bigFile(2 * WINDOW_BYTES + 12345);
+    try {
+      await quietly(() => runUploadCli([file, "--world", WORLD_NAME, "--to", "/source/models"]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(server.state.mcpWrites.map((w) => w.path)).toEqual(["/source/models/big.glb"]);
+    expect(Buffer.from(server.state.mcpWrites[0].content_b64, "base64").equals(content)).toBe(true);
+    const windows = server.state.vfsPutWindows;
+    expect(windows.map((w) => w.offset)).toEqual([0, WINDOW_BYTES, 2 * WINDOW_BYTES]);
+    expect(windows.every((w) => w.length <= WINDOW_BYTES)).toBe(true);
+    expect(new Set(windows.map((w) => w.upload)).size, "one upload id").toBe(1);
+  });
+
+  it("sends a window again when its answer is lost, and the upload goes on from there", async () => {
+    const { runUploadCli } = await import("../src/cli-upload.js");
+    const { WINDOW_BYTES } = await import("../src/windowed-write.js");
+    server.state.vfsPutLoseAnswerAt = 1;
+    const { dir, file, content } = bigFile(2 * WINDOW_BYTES + 7);
+    try {
+      await quietly(() => runUploadCli([file, "--world", WORLD_NAME]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(Buffer.from(server.state.mcpWrites[0].content_b64, "base64").equals(content)).toBe(true);
+    expect(server.state.vfsPutWindows.map((w) => w.offset)).toEqual([
+      0,
+      WINDOW_BYTES,
+      WINDOW_BYTES,
+      2 * WINDOW_BYTES,
+    ]);
+  });
+
+  it("sends a file in one write_file where ZeroMind forwards no vfs_put, and says so", async () => {
+    const { runUploadCli } = await import("../src/cli-upload.js");
+    const { WINDOW_BYTES } = await import("../src/windowed-write.js");
+    server.state.vfsPutUnknown = true;
+    const { dir, file, content } = bigFile(WINDOW_BYTES + 1);
+    let out = "";
+    try {
+      out = await quietly(() => runUploadCli([file, "--world", WORLD_NAME]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(Buffer.from(server.state.mcpWrites[0].content_b64, "base64").equals(content)).toBe(true);
+    expect(out).toContain("forwards no vfs_put");
   });
 
   it("lands a folder's files at their paths, byte for byte", async () => {

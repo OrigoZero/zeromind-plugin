@@ -14,6 +14,7 @@ import { EXPORT_HELP } from "./cli-export.js";
 import { SHOW_HELP } from "./cli-show.js";
 import { PREVIEW_HELP } from "./cli-preview.js";
 import { MCP_HELP } from "./cli-mcp.js";
+import { WINDOW_BYTES, writeInWindows } from "./windowed-write.js";
 import { AGENT_HELP } from "./agent-skill.js";
 
 /** How long the first call waits for a command whose stdin is complete before streaming takes over. */
@@ -534,6 +535,31 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
     await client.close();
   }
 
+  // A `write_file` whose bytes are past one window goes as windows
+  // (`windowed-write.ts`), so one call writes a file of any size; every other
+  // call goes as it is.
+  async function callOnce(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+    const b64 = args.content_b64;
+    if (name !== "write_file" || typeof b64 !== "string" || typeof args.path !== "string")
+      return client.callTool(name, args);
+    const bytes = Buffer.from(b64, "base64");
+    if (bytes.length <= WINDOW_BYTES) return client.callTool(name, args);
+    const flag = (key: string) => (typeof args[key] === "boolean" ? (args[key] as boolean) : undefined);
+    const { outcome } = await writeInWindows(
+      client,
+      { bytes },
+      {
+        path: args.path,
+        quiet: flag("quiet"),
+        durable: flag("durable"),
+        awaitImport: flag("awaitImport"),
+        client: typeof args.client === "string" ? args.client : undefined,
+      },
+      (line) => process.stderr.write(line + "\n"),
+    );
+    return outcome as ToolOutcome;
+  }
+
   async function runOnClient(): Promise<void> {
     // The first call names its conversation in `_meta`; no `initialize` round trip is sent.
     if (interactive) {
@@ -587,7 +613,7 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       process.stdout.write(JSON.stringify(await client.listTools(), null, 2) + "\n");
       return;
     }
-    const result = await client.callTool(tool, input);
+    const result = await callOnce(tool, input);
     if (result.isError) throw new Error(result.text);
     if (tool === "session.connect" || tool === "world.connect") {
       const pinned = pinFromAnswer(data(result));
