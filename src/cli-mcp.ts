@@ -409,7 +409,7 @@ export function cliDeps(context: string | undefined, log: (line: string) => void
     );
     return {
       listTools: () => client.listTools(),
-      callTool: async (name, args) => toolResult(await client.callTool(name, args)),
+      callTool: async (name, args) => toolResult(await client.callNamed(name, args)),
     };
   };
   return {

@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cacheDir } from "./config.js";
 import { McpHttpClient } from "./mcp-client.js";
+import type { HostedTool } from "./tool-names.js";
 import { remoteUrl } from "./server-spec.js";
 import { issuer } from "./zeromind-client.js";
 import { cliBearer } from "./cli-agent.js";
@@ -107,7 +108,7 @@ type ListedWorld = { guid?: string; name?: string };
  */
 export const resolveWorldName = async (
   wanted: string,
-  client: { callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }> },
+  client: { callTool: (name: HostedTool, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }> },
 ): Promise<string> => {
   const listed = await client.callTool("world.list", {});
   if (listed.isError) throw new Error(`world.list: ${listed.text}`);

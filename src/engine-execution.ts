@@ -1,9 +1,13 @@
 import type { ToolOutcome } from "./mcp-client.js";
+import type { EngineTool } from "./tool-names.js";
 
-type Caller = { callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> };
+/** Whatever calls a game's engine: ZeroMind's `/mcp`, or an engine on this computer. */
+export type EngineCaller = {
+  callTool(name: EngineTool, args: Record<string, unknown>): Promise<ToolOutcome>;
+};
 
 /** Dispatch once and follow the engine's queued or running execution handles. */
-export async function executeAndWait(client: Caller, code: string): Promise<ToolOutcome> {
+export async function executeAndWait(client: EngineCaller, code: string): Promise<ToolOutcome> {
   return callAndWait(client, "execute", { code });
 }
 
@@ -13,8 +17,8 @@ export async function executeAndWait(client: Caller, code: string): Promise<Tool
  * scene rebuild is still going), to the outcome the work ends with.
  */
 export async function callAndWait(
-  client: Caller,
-  tool: string,
+  client: EngineCaller,
+  tool: EngineTool,
   args: Record<string, unknown>,
 ): Promise<ToolOutcome> {
   let answer = await client.callTool(tool, args);

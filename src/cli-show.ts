@@ -8,9 +8,9 @@
 
 import { writeFileSync } from "node:fs";
 import { extname, resolve } from "node:path";
-import type { ToolOutcome } from "./mcp-client.js";
-import { callAndWait, executeAndWait } from "./engine-execution.js";
+import { callAndWait, executeAndWait, type EngineCaller as Client } from "./engine-execution.js";
 import { engineClient, outcomeData, useTool, type EngineClient } from "./cli-first-run.js";
+import { luauString } from "./shell-stream.js";
 import {
   LocalEngineClient,
   localEngineLogPath,
@@ -51,8 +51,6 @@ zero logs [-n <lines>] [--level error|warn|info|debug] [--grep <text>]
                                           the engine's newest log lines; with no engine answering, its process log
 zero status [--json]                      the engine, its world, play or edit, its frame rate, and this machine's link
 `;
-
-type Client = Pick<EngineClient, "callTool">;
 
 function required(args: string[], index: number, flag: string): string {
   const value = args[index];
@@ -295,10 +293,9 @@ export function parseRecord(args: string[]): RecordOptions {
   return options;
 }
 
-/** The arguments a `capture` call takes for `options`. */
+/** The options the engine's `capture.video` films `options` with. */
 export function recordInput(options: RecordOptions): Record<string, unknown> {
   return {
-    mode: "video",
     seconds: options.seconds,
     audio: options.audio,
     maxBytes: options.maxBytes,
@@ -314,103 +311,66 @@ type Clip = {
   fps?: number;
   width?: number;
   height?: number;
-  audio?: unknown;
-  silentBecause?: unknown;
-  maxBytes?: number;
-  bitrate?: number;
 };
 
-/** The clip a video `capture` answered: its bytes, from the embedded file or read from the engine's files. */
-export async function clipBytes(
-  client: Client,
-  outcome: ToolOutcome,
-): Promise<{ bytes: Buffer; clip: Clip }> {
-  if (outcome.isError) throw new Error(outcome.text);
-  const blocks = outcome.content ?? [];
-  let clip: Clip = {};
-  for (const block of blocks) {
-    const text =
-      (block as { type?: string; text?: unknown }).type === "text"
-        ? (block as { text?: unknown }).text
-        : undefined;
-    if (typeof text === "string") {
-      try {
-        const parsed = JSON.parse(text) as Clip;
-        if (parsed && typeof parsed === "object" && ("frames" in parsed || "path" in parsed))
-          clip = parsed;
-      } catch {
-        /* Not the clip's record. */
-      }
-    }
-  }
-  const structured = outcome.structuredContent as Record<string, unknown> | undefined;
-  if (
-    structured &&
-    typeof structured === "object" &&
-    ("frames" in structured || "path" in structured)
-  )
-    clip = { ...(structured as Clip), ...clip };
-  for (const block of blocks) {
-    const resource = (block as { type?: string; resource?: { blob?: unknown; mimeType?: unknown } })
-      .resource;
-    if ((block as { type?: string }).type === "resource" && typeof resource?.blob === "string")
-      return { bytes: Buffer.from(resource.blob, "base64"), clip };
-  }
-  if (structured && typeof structured.data === "string")
-    return { bytes: Buffer.from(structured.data, "base64"), clip };
-  if (!clip.path) throw new Error(`The engine answered no clip: ${outcome.text.slice(0, 500)}`);
-  return { bytes: await vfsBytes(client, clip.path), clip };
-}
+/**
+ * The most bytes of a file one answer brings. An engine reached through
+ * ZeroMind answers in one frame of at most 16 MiB, base64 and all, and returns
+ * no single value past that.
+ */
+const PART_BYTES = 4 * 1024 * 1024;
 
-/** A file in the engine's VFS, read a window at a time through `vfs_fetch`. */
-async function vfsBytes(client: Client, path: string): Promise<Buffer> {
+/** A file in the engine's files, read a part at a time. */
+export async function engineFile(client: Client, path: string): Promise<Buffer> {
   const parts: Buffer[] = [];
-  let offset = 0;
-  for (;;) {
-    const page = outcomeData(await client.callTool("vfs_fetch", { path, offset })) as {
-      data?: string;
-      next_offset?: number;
-      nextOffset?: number;
-      eof?: boolean;
-      size?: number;
-    };
-    if (typeof page?.data !== "string") throw new Error(`Could not read ${path} from the engine`);
-    const bytes = Buffer.from(page.data, "base64");
+  for (let offset = 0, size = 1; offset < size; ) {
+    const answer = outcomeData(
+      await executeAndWait(
+        client,
+        `local bytes = assert(vfs.read(${luauString(path)}))
+return { size = #bytes, data = base64.encode(string.sub(bytes, ${offset + 1}, ${offset + PART_BYTES})) }`,
+      ),
+    ) as { result?: { size?: unknown; data?: unknown } } | undefined;
+    const part = answer?.result;
+    if (typeof part?.data !== "string" || typeof part.size !== "number")
+      throw new Error(`it answered ${JSON.stringify(answer)?.slice(0, 200)}`);
+    const bytes = Buffer.from(part.data, "base64");
+    if (!bytes.length) throw new Error(part.size ? "the file changed while it was read" : "the file is empty");
     parts.push(bytes);
     offset += bytes.length;
-    const next = page.next_offset ?? page.nextOffset;
-    if (page.eof || bytes.length === 0 || (typeof page.size === "number" && offset >= page.size))
-      break;
-    if (typeof next === "number") offset = next;
+    size = part.size;
   }
   return Buffer.concat(parts);
 }
 
-/** Film the engine for `options.seconds` and write the MP4; answers where and what. */
+/**
+ * Film the engine for `options.seconds` and write the MP4; answers where and
+ * what. The engine keeps the clip in its own files and answers where, so a clip
+ * of any size it films is brought here, and one that cannot be is named.
+ */
 export async function recordClip(
   client: Client,
   options: RecordOptions,
   now = new Date(),
 ): Promise<{ path: string; bytes: number; clip: Clip }> {
-  const input = recordInput(options);
-  let outcome = await client.callTool("capture", input);
-  // An engine from before clips held to a size refuses the argument: it
-  // films at its own rate, and the bound is checked on what it answers.
-  if (outcome.isError && /'maxBytes' is not an argument/.test(outcome.text)) {
-    const { maxBytes: _bound, ...unbounded } = input;
-    outcome = await client.callTool("capture", unbounded);
-  }
-  const { bytes, clip } = await clipBytes(client, outcome);
-  // An engine that holds a clip to a size states the bound it held; one
-  // that answers a clip without it filmed at its own rate.
-  if (bytes.length > options.maxBytes)
+  let clip: Clip;
+  try {
+    clip = ((await useTool(client, "capture", "video", [recordInput(options)], ["data"])) ?? {}) as Clip;
+  } catch (error) {
+    if (!/no field 'maxBytes'/.test((error as Error).message)) throw error;
     throw new Error(
-      `The engine filmed ${megabytes(bytes.length)} MB, over the ${megabytes(options.maxBytes)} MB a chat takes, ${
-        clip.maxBytes === undefined
-          ? "because it holds no clip to a size: zero update installs an engine that does"
-          : "and kept nothing smaller"
-      }. Record fewer seconds (--seconds) or a smaller picture (--width --height).`,
+      `This engine holds no clip to a size, so nothing was filmed: zero update installs an engine that does. (${(error as Error).message})`,
     );
+  }
+  if (!clip.path) throw new Error(`The engine answered no clip: ${JSON.stringify(clip).slice(0, 500)}`);
+  let bytes: Buffer;
+  try {
+    bytes = await engineFile(client, clip.path);
+  } catch (error) {
+    throw new Error(
+      `The clip is filmed and was not brought here: ${(error as Error).message}. It is in the engine's files at ${clip.path} until the engine stops.`,
+    );
+  }
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
   const path = resolve(options.output ?? `clip-${stamp}.mp4`);
   writeFileSync(path, bytes);

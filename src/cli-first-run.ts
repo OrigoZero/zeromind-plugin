@@ -11,7 +11,8 @@ import { McpHttpClient, type ToolOutcome } from "./mcp-client.js";
 import { cliBearer } from "./cli-agent.js";
 import { conversationId } from "./cli-state.js";
 import { remoteUrl } from "./server-spec.js";
-import { executeAndWait } from "./engine-execution.js";
+import { executeAndWait, type EngineCaller } from "./engine-execution.js";
+import { luauString } from "./shell-stream.js";
 import { issuer } from "./zeromind-client.js";
 import {
   LocalEngineClient,
@@ -58,7 +59,11 @@ zero publish [-m "<message>"]             commit and push the world, take it out
 zero guide [<topic>]                      list the engine's guides, or print the one a path or a search names
 `;
 
-type Client = Pick<McpHttpClient, "callTool">;
+/** An engine, however this context reaches it. */
+type Client = EngineCaller;
+
+/** ZeroMind's `/mcp`, which has the world and session tools beside the engine's. */
+type HostedClient = Pick<McpHttpClient, "callTool"> & Partial<Pick<McpHttpClient, "engineSession">>;
 
 /** A client for one engine, closed when the command is done with it. */
 export type EngineClient = Client & { close(): Promise<void> };
@@ -152,7 +157,7 @@ export function parseNew(args: string[]): NewOptions {
 
 /** Create a world, then install (when needed), launch and await a headless engine on it. */
 export async function newWorld(
-  client: Client,
+  client: HostedClient,
   options: NewOptions,
   conversation: string,
   log: (line: string) => void,
@@ -593,14 +598,24 @@ export const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\
 
 type Session = { session_id?: string; world_guid?: string };
 
-/** The world of the engine this conversation is connected to. */
-export async function connectedWorld(client: Client): Promise<string> {
+/**
+ * The world of the engine this conversation is connected to: the one the
+ * context is pinned to here, else the one the service remembers for it. The
+ * service forgets a conversation that has been quiet.
+ */
+export async function connectedWorld(client: HostedClient): Promise<string> {
   const listed = outcomeData(await client.callTool("session.list", {})) as {
     sessions?: Session[];
     pinned?: string | { session_id?: string; world_guid?: string } | null;
   };
-  const pinned = typeof listed.pinned === "string" ? listed.pinned : listed.pinned?.session_id;
+  const pinned =
+    client.engineSession ??
+    (typeof listed.pinned === "string" ? listed.pinned : listed.pinned?.session_id);
   const session = (listed.sessions ?? []).find((s) => s.session_id === pinned);
+  if (client.engineSession && !session)
+    throw new Error(
+      `The engine this context is pinned to (${client.engineSession}) runs no more. zero open <world> --headless starts one and pins it.`,
+    );
   const world =
     session?.world_guid ??
     (typeof listed.pinned === "object" ? listed.pinned?.world_guid : undefined);
@@ -736,8 +751,8 @@ export async function showOnPage(
         ).thumbnail_sha256 ?? "set",
       );
     } else {
-      const record = worldRecord(await client.callTool("read_world_metadata", { world_guid: world }));
-      if (typeof record.thumbnail_sha256 === "string" && record.thumbnail_sha256) shown.cover = "kept";
+      const record = (await useTool(client, "zeromind", "worldInfo", [world])) as Record<string, unknown> | undefined;
+      if (record?.thumbnail_sha256) shown.cover = "kept";
       else
         shown.cover = String(
           worldRecord(await client.callTool("set_world_cover", { world_guid: world, source: "viewport" }))
@@ -756,21 +771,10 @@ export async function showOnPage(
         const poster = await client.callTool("capture", { format: "jpeg", save_path: coverPath });
         if (poster.isError) throw new Error(`could not take the clip's poster: ${poster.text}`);
       }
-      let answer = worldRecord(
-        await client.callTool("set_world_media", {
-          world_guid: world,
-          vfs_path: clipPath,
-          kind: "video",
-          poster_vfs_path: coverPath,
-          replace: true,
-        }),
-      );
-      // A long upload answers a ticket to follow.
-      for (let i = 0; i < 40 && answer.in_flight && typeof answer.ticket === "string"; i++)
-        answer = worldRecord(await client.callTool("set_world_media", { ticket: answer.ticket }));
-      if (answer.in_flight) throw new Error("the clip was still uploading after the wait");
-      const added = answer.added as { sha256?: unknown } | undefined;
-      shown.clip = typeof added?.sha256 === "string" ? added.sha256 : "set";
+      const record = (await useTool(client, "zeromind", "setMedia", [clipPath, coverPath, true, world])) as
+        | { added?: { sha256?: unknown } }
+        | undefined;
+      shown.clip = typeof record?.added?.sha256 === "string" ? record.added.sha256 : "set";
     } catch (error) {
       shown.clipError = (error as Error).message;
     }
@@ -780,7 +784,7 @@ export async function showOnPage(
 
 /** Commit everything, push, take the world out of draft (unless kept) and answer its address. */
 export async function publishWorld(
-  client: Client,
+  client: HostedClient,
   options: PublishOptions,
   runShell: RunShell,
   log: (line: string) => void,
@@ -1218,10 +1222,22 @@ export function parseCapture(args: string[]): CaptureOptions {
   return { output, input };
 }
 
+/** A JSON value as a Luau expression; null and undefined are nil. */
+export function luauValue(value: unknown): string {
+  if (value === null || value === undefined) return "nil";
+  if (typeof value === "string") return luauString(value);
+  if (typeof value !== "object") return String(value);
+  if (Array.isArray(value)) return `{ ${value.map(luauValue).join(", ")} }`;
+  return `{ ${Object.entries(value)
+    .filter(([, field]) => field !== undefined)
+    .map(([key, field]) => `[ ${luauString(key)} ] = ${luauValue(field)}`)
+    .join(", ")} }`;
+}
+
 /**
- * The value a registry tool returned through `use_tool`: the `value` of its
- * `{ ok, tool, value }` answer, or the `result` an answer wraps it in, else
- * the answer itself.
+ * The value a registry tool returned: the `value` of its `{ ok, tool, value }`
+ * envelope, out of the `result` an `execute` answers it in, else the answer
+ * itself.
  */
 export function toolValue(outcome: ToolOutcome): unknown {
   let value = outcomeData(outcome);
@@ -1232,7 +1248,6 @@ export function toolValue(outcome: ToolOutcome): unknown {
       throw new Error(typeof row.error === "string" ? row.error : JSON.stringify(row.error));
     if (row.ok === false && row.error === undefined)
       throw new Error(`${String(row.tool ?? "The tool")} failed: ${JSON.stringify(row).slice(0, 500)}`);
-    // `use_tool` answers `{ ok, tool, value }`; `execute` answers `{ result }`.
     if (typeof row.tool === "string" && "value" in row) value = row.value;
     else if ("result" in row) value = row.result;
     else return value;
@@ -1240,14 +1255,29 @@ export function toolValue(outcome: ToolOutcome): unknown {
   return value;
 }
 
-/** Run `toolbox.tool` from the engine's registry with positional `args` and answer its value. */
+/**
+ * Run `toolbox.tool` from the engine's registry with positional `args` and
+ * answer its value, less the fields `without` names. It runs through
+ * `execute`, which every engine is reached by, and is followed to its end
+ * however long it takes. A tool that answers nil and a reason has failed for
+ * that reason.
+ */
 export async function useTool(
   client: Client,
   toolbox: string,
   tool: string,
   args: unknown[] = [],
+  without: string[] = [],
 ): Promise<unknown> {
-  return toolValue(await client.callTool("use_tool", { toolbox, tool, args }));
+  const name = luauValue(`${toolbox}.${tool}`);
+  const code = [
+    `local answer = table.pack(pcall(tools.use, ${[toolbox, tool, ...args].map(luauValue).join(", ")}))`,
+    `if not answer[1] then return { ok = false, tool = ${name}, error = tostring(answer[2]) } end`,
+    `if answer[2] == nil and answer[3] ~= nil then return { ok = false, tool = ${name}, error = tostring(answer[3]) } end`,
+    ...without.map((field) => `answer[2][ ${luauString(field)} ] = nil`),
+    `return { ok = true, tool = ${name}, value = answer[2] }`,
+  ].join("\n");
+  return toolValue(await executeAndWait(client, code));
 }
 
 /** What is on screen, as the engine's `viewport.describe` says it. */

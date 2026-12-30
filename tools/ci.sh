@@ -8,7 +8,9 @@
 # a ref is read from this repository's own branches and tags.
 #
 #   tools/ci.sh check [<ref>]    lint, build and test a branch, a tag or a commit
-#                                of this repository (default: main)
+#                                of this repository (default: main), and compare
+#                                the tools the CLI calls with the list ZeroMind
+#                                serves today
 #   tools/ci.sh release <vX.Y.Z> check the tag, pack the CLI and the agent
 #                                plugins, and attach them to its GitHub release
 #   tools/ci.sh npm <vX.Y.Z>     publish the tag to npm under both names, with
@@ -72,7 +74,7 @@ in_container() {
   "$ENGINE" start -a "$box"
 }
 
-CHECK='npm ci --no-audit --no-fund; npm run lint; npm run build; npm test'
+CHECK='npm ci --no-audit --no-fund; npm run lint; npm run build; npm test; npm run --if-present check:hosted-tools'
 
 check() {
   fetch "${1:-main}"

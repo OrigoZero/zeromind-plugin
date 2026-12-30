@@ -30,6 +30,7 @@
     "lint": "eslint src tools tests --ext .ts --no-error-on-unmatched-pattern",
     "format": "prettier --write \"src/**/*.ts\" \"tools/**/*.ts\" \"tests/**/*.ts\"",
     "prepublishOnly": "npm run build",
+    "check:hosted-tools": "node tools/check-hosted-tools.mjs",
     "render:agent-plugins": "node tools/render-agent-plugins.mjs"
   },
   "engines": {

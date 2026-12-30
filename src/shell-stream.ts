@@ -1,9 +1,9 @@
 import type { Readable, Writable } from "node:stream";
 import type { ToolOutcome } from "./mcp-client.js";
-import { executeAndWait } from "./engine-execution.js";
+import { executeAndWait, type EngineCaller as Caller } from "./engine-execution.js";
 import type { StdinSnapshot } from "./stdin-prefetch.js";
 
-type Caller = { callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> };
+/** `text` as a Luau string: a long bracket keeps Unicode and backslashes, and Luau drops its first newline. */
 export function luauString(text: string): string {
   let eq = "=";
   while (text.includes(`]${eq}]`)) eq += "=";
