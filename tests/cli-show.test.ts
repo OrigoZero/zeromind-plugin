@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolOutcome } from "../src/mcp-client.js";
 import {
-  clipBytes,
   controlValue,
   logLines,
   logsQuery,
@@ -16,7 +16,11 @@ import {
   sendInput,
   statusLines,
 } from "../src/cli-show.js";
-import { describeScreen, parseCapture, toolValue } from "../src/cli-first-run.js";
+import { describeScreen, luauValue, parseCapture, toolValue, useTool } from "../src/cli-first-run.js";
+
+/** What the CLI hands `tools.use` in the Luau it sends, each argument as it is written there. */
+const used = (code: unknown) =>
+  /tools\.use, ([\s\S]*?)\)\)\n/.exec(String(code))?.[1].replace(/\[=\[\n([\s\S]*?)\]=\]/g, "'$1'");
 
 const ok = (value: unknown, content?: unknown[]): ToolOutcome => ({
   text: JSON.stringify(value),
@@ -75,46 +79,56 @@ describe("zero input", () => {
   });
 
   it("sends a point as the picture's pixels through inputSim", async () => {
-    const calls: Array<[string, Record<string, unknown>]> = [];
+    const calls: Array<[string, string | undefined]> = [];
     const client = {
       callTool: async (name: string, args: Record<string, unknown>) => {
-        calls.push([name, args]);
-        if (args.tool === "size")
-          return ok({ ok: true, tool: "viewport.size", value: { width: 1280, height: 720 } });
-        return ok({ ok: true, tool: `inputSim.${String(args.tool)}` });
+        const call = used(args.code);
+        calls.push([name, call]);
+        if (call === "'viewport', 'size'")
+          return ok({ result: { ok: true, tool: "viewport.size", value: { width: 1280, height: 720 } } });
+        return ok({ result: { ok: true, tool: "inputSim" } });
       },
     };
-    await sendInput(client, { kind: "click", button: "left", at: { x: 0.5, y: 0.25 } });
-    expect(calls.at(-1)).toEqual([
-      "use_tool",
-      { toolbox: "inputSim", tool: "click", args: ["left", 640, 180, null] },
+    const sent = async (request: Parameters<typeof sendInput>[1]) => {
+      await sendInput(client, request);
+      return calls.at(-1);
+    };
+    expect(await sent({ kind: "click", button: "left", at: { x: 0.5, y: 0.25 } })).toEqual([
+      "execute",
+      "'inputSim', 'click', 'left', 640, 180, nil",
     ]);
-    await sendInput(client, { kind: "key", key: "Space", seconds: 1 });
-    expect(calls.at(-1)).toEqual([
-      "use_tool",
-      { toolbox: "inputSim", tool: "key", args: ["Space", 1] },
-    ]);
-    await sendInput(client, { kind: "touch", at: { x: 0.25, y: 0.5 } });
-    expect(calls.at(-1)).toEqual([
-      "use_tool",
-      { toolbox: "inputSim", tool: "touch", args: [320, 360, null] },
-    ]);
-    await sendInput(client, { kind: "button", name: "jump", seconds: 0.2 });
-    expect(calls.at(-1)?.[1]).toEqual({ toolbox: "inputSim", tool: "tapButton", args: ["jump", 0.2] });
-    await sendInput(client, { kind: "touch-controls" });
-    expect(calls.at(-1)?.[1]).toEqual({ toolbox: "inputSim", tool: "layout", args: [] });
-    await sendInput(client, { kind: "action", control: "move", value: [0, 1] });
-    expect(calls.at(-1)?.[1]).toEqual({
-      toolbox: "inputSim",
-      tool: "action",
-      args: ["move", [0, 1], null],
-    });
+    expect((await sent({ kind: "key", key: "Space", seconds: 1 }))?.[1]).toBe("'inputSim', 'key', 'Space', 1");
+    expect((await sent({ kind: "touch", at: { x: 0.25, y: 0.5 } }))?.[1]).toBe("'inputSim', 'touch', 320, 360, nil");
+    expect((await sent({ kind: "button", name: "jump", seconds: 0.2 }))?.[1]).toBe(
+      "'inputSim', 'tapButton', 'jump', 0.2",
+    );
+    expect((await sent({ kind: "touch-controls" }))?.[1]).toBe("'inputSim', 'layout'");
+    expect((await sent({ kind: "action", control: "move", value: [0, 1] }))?.[1]).toBe(
+      "'inputSim', 'action', 'move', { 0, 1 }, nil",
+    );
+  });
+
+  it("writes any value as Luau, and follows a tool past the engine's inline window", async () => {
+    expect(luauValue({ limit: 4, grep: undefined, contains: 'a "]=]" \\n' })).toBe(
+      '{ [ [=[\nlimit]=] ] = 4, [ [=[\ncontains]=] ] = [==[\na "]=]" \\n]==] }',
+    );
+    const calls: string[] = [];
+    const slow = {
+      callTool: async (name: string) => {
+        calls.push(name);
+        return name === "execute"
+          ? ok({ status: "running", taskId: 7 })
+          : ok({ status: "completed", result: { ok: true, tool: "inputSim.key", value: 3 } });
+      },
+    };
+    expect(await useTool(slow, "inputSim", "key", ["KeyW", 25])).toBe(3);
+    expect(calls).toEqual(["execute", "wait"]);
   });
 
   it("says what the engine refused", async () => {
     const client = {
       callTool: async () =>
-        ok({ error: "Zin.scheme.drive: no live input map declares a control named 'jump'." }),
+        ok({ result: { ok: false, tool: "inputSim.action", error: "no live input map declares a control named 'jump'." } }),
     };
     await expect(sendInput(client, { kind: "action", control: "jump" })).rejects.toThrow(
       "named 'jump'",
@@ -123,10 +137,10 @@ describe("zero input", () => {
 });
 
 describe("zero record", () => {
-  it("reads its options and asks capture for a video", () => {
+  it("reads its options and what it asks the engine to film", () => {
     expect(parseRecord([])).toEqual({ seconds: 5, audio: true, maxBytes: 8_000_000 });
     const options = parseRecord(["-o", "clip.mp4", "--seconds", "3", "--fps", "24", "--no-audio"]);
-    expect(recordInput(options)).toEqual({ mode: "video", seconds: 3, audio: false, fps: 24, maxBytes: 8_000_000 });
+    expect(recordInput(options)).toEqual({ seconds: 3, audio: false, fps: 24, maxBytes: 8_000_000 });
     expect(parseRecord(["--max-mb", "15.5"]).maxBytes).toBe(15_500_000);
     expect(() => parseRecord(["--max-mb", "0"])).toThrow("0.1 to 500");
     expect(() => parseRecord(["-o", "clip.gif"])).toThrow(".mp4");
@@ -134,53 +148,61 @@ describe("zero record", () => {
     expect(() => parseRecord(["--width", "640"])).toThrow("go together");
   });
 
-  it("takes the clip from the file the answer embeds, with its record", async () => {
-    const mp4 = Buffer.from("not really an mp4");
-    const outcome: ToolOutcome = {
-      text: "",
-      isError: false,
-      content: [
-        {
-          type: "resource",
-          resource: {
-            blob: mp4.toString("base64"),
-            mimeType: "video/mp4",
-            uri: "zero://vfs/x.mp4",
-          },
-        },
-        {
-          type: "text",
-          text: JSON.stringify({
-            frames: 61,
-            fps: 30,
-            width: 1024,
-            height: 576,
-            path: "/zero/source/tmp/x.mp4",
-          }),
-        },
-      ],
-    };
-    const { bytes, clip } = await clipBytes({ callTool: async () => ok({}) }, outcome);
-    expect(bytes.equals(mp4)).toBe(true);
-    expect(clip).toMatchObject({ frames: 61, width: 1024 });
-  });
-
-  it("reads the clip from the engine's files when the answer only names it", async () => {
-    const mp4 = Buffer.from("0123456789");
-    const client = {
-      callTool: async (name: string, args: Record<string, unknown>) => {
-        expect(name).toBe("vfs_fetch");
-        const offset = Number(args.offset);
-        const part = mp4.subarray(offset, offset + 6);
-        return ok({
-          data: part.toString("base64"),
-          size: mp4.length,
-          eof: offset + part.length >= mp4.length,
-        });
+  /** An engine that films to `path`, whose files hold `film`. */
+  const engine = (film: Buffer, path = "/zero/source/tmp/x.mp4") => {
+    const codes: string[] = [];
+    return {
+      codes,
+      callTool: async (_name: string, args: Record<string, unknown>) => {
+        const code = String(args.code);
+        codes.push(code);
+        const window = /string\.sub\(bytes, (\d+), (\d+)\)/.exec(code);
+        return window
+          ? ok({
+              result: {
+                size: film.length,
+                data: film.subarray(Number(window[1]) - 1, Number(window[2])).toString("base64"),
+              },
+            })
+          : ok({ result: { ok: true, tool: "capture.video", value: { path, frames: 61, width: 1024 } } });
       },
     };
-    const { bytes } = await clipBytes(client, ok({ path: "/zero/source/tmp/x.mp4", frames: 3 }));
-    expect(bytes.toString()).toBe("0123456789");
+  };
+
+  it("films without the clip's bytes in the answer, then brings the file here in parts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "zero-record-"));
+    try {
+      const film = Buffer.alloc(5 * 1024 * 1024, "0123456789abcdef-");
+      const filming = engine(film);
+      const output = join(dir, "clip.mp4");
+      const saved = await recordClip(filming, parseRecord(["-o", output, "--max-mb", "15.5"]));
+      expect(saved).toMatchObject({ path: output, bytes: film.length, clip: { frames: 61, width: 1024 } });
+      expect(readFileSync(output).equals(film)).toBe(true);
+      expect(filming.codes).toHaveLength(3);
+      expect(used(filming.codes[0])).toContain("[ 'maxBytes' ] = 15500000");
+      expect(filming.codes[0]).toContain("answer[2][ [=[\ndata]=] ] = nil");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says where a clip is that is filmed and cannot be brought here", async () => {
+    const output = join(tmpdir(), `zero-record-lost-${process.pid}.mp4`);
+    const filmed = engine(Buffer.alloc(0));
+    await expect(recordClip(filmed, parseRecord(["-o", output]))).rejects.toThrow(
+      "The clip is filmed and was not brought here: the file is empty. It is in the engine's files at /zero/source/tmp/x.mp4",
+    );
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it("says why nothing was filmed, and names the update when the engine holds no clip to a size", async () => {
+    const refusing = (error: string) => ({
+      callTool: async () => ok({ result: { ok: false, tool: "capture.video", error } }),
+    });
+    await expect(recordClip(refusing("no camera draws"), parseRecord([]))).rejects.toThrow("no camera draws");
+    await expect(
+      recordClip(refusing("capture.video: argument #1 'opts': no field 'maxBytes'"), parseRecord([])),
+    ).rejects.toThrow("zero update installs an engine that does");
   });
 });
 
@@ -256,79 +278,38 @@ describe("zero capture --describe", () => {
     const calls: unknown[] = [];
     const client = {
       callTool: async (name: string, args: Record<string, unknown>) => {
-        calls.push([name, args]);
+        calls.push([name, used(args.code)]);
         return ok({
-          ok: true,
-          tool: "viewport.describe",
-          value: { text: "Play mode, a 640x360 picture.", onScreen: 1 },
+          result: {
+            ok: true,
+            tool: "viewport.describe",
+            value: { text: "Play mode, a 640x360 picture.", onScreen: 1 },
+          },
         });
       },
     };
     const described = await describeScreen(client);
     expect(described.text).toBe("Play mode, a 640x360 picture.");
-    expect(calls).toEqual([["use_tool", { toolbox: "viewport", tool: "describe", args: [] }]]);
+    expect(calls).toEqual([["execute", "'viewport', 'describe'"]]);
   });
 
   it("says how to get a describing engine when this one has none", async () => {
     const client = {
-      callTool: async () => ({
-        text: "use_tool: toolbox 'viewport' has no tool 'describe'. Available: labels, setSize, size.",
-        isError: true,
-      }),
+      callTool: async () =>
+        ok({
+          result: {
+            ok: false,
+            tool: "viewport.describe",
+            error: "tools.use: toolbox 'viewport' has no tool 'describe'. Available: labels, setSize, size.",
+          },
+        }),
     };
     await expect(describeScreen(client)).rejects.toThrow("zero engine install updates it");
   });
 
-  it("unwraps a tool's value from use_tool's and execute's answers", () => {
+  it("unwraps a tool's value from its envelope and from an execute's answer", () => {
     expect(toolValue(ok({ ok: true, tool: "t", value: { a: 1 } }))).toEqual({ a: 1 });
     expect(toolValue(ok({ result: { a: 2 } }))).toEqual({ a: 2 });
     expect(() => toolValue(ok({ error: "nope" }))).toThrow("nope");
-  });
-});
-
-describe("zero record's size", () => {
-  const answer = (bytes: number, record: Record<string, unknown>): ToolOutcome => ({
-    text: "",
-    isError: false,
-    content: [
-      { type: "resource", resource: { blob: Buffer.alloc(bytes).toString("base64"), mimeType: "video/mp4" } },
-      { type: "text", text: JSON.stringify({ frames: 30, path: "/zero/source/tmp/x.mp4", ...record }) },
-    ],
-  });
-  it("asks the engine for a clip under the bound and refuses one that comes back over it", async () => {
-    const asked: Array<Record<string, unknown>> = [];
-    const over = {
-      callTool: async (_name: string, args: Record<string, unknown>) => {
-        asked.push(args);
-        return answer(120_000, {});
-      },
-    };
-    const options = parseRecord(["--max-mb", "0.1"]);
-    await expect(recordClip(over, options)).rejects.toThrow(
-      "The engine filmed 0.12 MB, over the 0.10 MB a chat takes, because it holds no clip to a size: zero update installs an engine that does",
-    );
-    expect(asked[0]).toMatchObject({ mode: "video", maxBytes: 100_000 });
-  });
-  it("films without the bound on an engine that refuses it, and keeps a clip under it", async () => {
-    const asked: Array<Record<string, unknown>> = [];
-    const older = {
-      callTool: async (_name: string, args: Record<string, unknown>) => {
-        asked.push(args);
-        if ("maxBytes" in args)
-          return {
-            text: "capture: 'maxBytes' is not an argument this tool takes. It takes: audio, fps, mode, seconds.",
-            isError: true,
-            content: [],
-          } as ToolOutcome;
-        return answer(50_000, {});
-      },
-    };
-    const options = parseRecord(["--max-mb", "0.1", "-o", join(tmpdir(), `zero-record-${process.pid}.mp4`)]);
-    const saved = await recordClip(older, options);
-    expect(saved.bytes).toBe(50_000);
-    expect(asked).toHaveLength(2);
-    expect(asked[0]).toMatchObject({ maxBytes: 100_000 });
-    expect(asked[1]).not.toHaveProperty("maxBytes");
-    expect(asked[1]).toMatchObject({ mode: "video", seconds: 5 });
   });
 });

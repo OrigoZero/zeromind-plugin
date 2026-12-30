@@ -593,7 +593,7 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 
 ## Checks
 
-GitHub Actions is off in this repository. Every OrigoZero job runs on a machine of ours, never on a GitHub-hosted runner, and a runner of ours registered to a public repository would take a stranger's pull request once somebody approved its run. So checks are run by a maintainer: `tools/ci.sh check <branch>` lints, builds and tests a branch of this repository in a container made for that run. A fork's pull request is read first and, when it is wanted, brought onto a branch here; nothing a fork holds is run as it is.
+GitHub Actions is off in this repository. Every OrigoZero job runs on a machine of ours, never on a GitHub-hosted runner, and a runner of ours registered to a public repository would take a stranger's pull request once somebody approved its run. So checks are run by a maintainer: `tools/ci.sh check <branch>` lints, builds and tests a branch of this repository in a container made for that run. It ends by comparing the tools the CLI calls by name (`src/tool-names.ts`) with the list ZeroMind's `/mcp` serves that day, so a name that goes from it fails the nightly check and any release; `node tools/check-hosted-tools.mjs --write` keeps the served list as the one the tests' server answers with. A fork's pull request is read first and, when it is wanted, brought onto a branch here; nothing a fork holds is run as it is.
 
 ## Security
 

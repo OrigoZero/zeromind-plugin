@@ -244,11 +244,13 @@ export async function runRemoteCli(argv: string[]): Promise<void> {
 async function contextWorld(context: string | undefined): Promise<string> {
   const { connectedWorld } = await import("./cli-first-run.js");
   const endpoint = remoteUrl();
+  const conversation = await conversationId(endpoint, context);
   const client = new McpHttpClient(
     endpoint,
     await cliBearer(),
     "zero-cli",
-    await conversationId(endpoint, context),
+    conversation,
+    contextPin(conversation)?.session,
   );
   try {
     return await connectedWorld(client);
@@ -587,7 +589,7 @@ async function runRemoteCommand(argv: string[], watch: { current?: StdinWatch })
       process.stdout.write(JSON.stringify(await client.listTools(), null, 2) + "\n");
       return;
     }
-    const result = await client.callTool(tool, input);
+    const result = await client.callNamed(tool, input);
     if (result.isError) throw new Error(result.text);
     if (tool === "session.connect" || tool === "world.connect") {
       const pinned = pinFromAnswer(data(result));

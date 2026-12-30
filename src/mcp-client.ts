@@ -7,6 +7,7 @@
 
 import type { Dispatcher, Response } from "undici";
 import { newDispatcher, request } from "./network.js";
+import type { HostedTool } from "./tool-names.js";
 import { VERSION } from "./zeromind-client.js";
 
 /** The protocol revision this client speaks. */
@@ -88,7 +89,7 @@ export class McpHttpClient {
      * (`X-ZM-Engine-Session`): the service runs the call there or refuses it
      * naming the engine.
      */
-    private readonly engineSession?: string,
+    readonly engineSession?: string,
   ) {}
 
   private headers(tool?: string): Record<string, string> {
@@ -171,8 +172,13 @@ export class McpHttpClient {
     await this.agent.close();
   }
 
-  /** Call one tool. A refusal comes back as `isError` with the server's text. */
-  async callTool(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+  /** Call one of the tools this CLI knows. A refusal comes back as `isError` with the server's text. */
+  async callTool(name: HostedTool, args: Record<string, unknown>): Promise<ToolOutcome> {
+    return this.callNamed(name, args);
+  }
+
+  /** Call the tool a person or an MCP host named, whatever it is. */
+  async callNamed(name: string, args: Record<string, unknown>): Promise<ToolOutcome> {
     const id = this.nextId++;
     const res = await this.request(
       {

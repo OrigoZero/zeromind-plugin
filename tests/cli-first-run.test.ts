@@ -6,6 +6,7 @@ import type { ToolOutcome } from "../src/mcp-client.js";
 import {
   parseCapture,
   parseNew,
+  luauValue,
   parsePublish,
   publishGuestWorld,
   sheetGrid,
@@ -123,6 +124,17 @@ it("publishes: commits what changed, pushes, takes the world out of draft and na
   const failing = async () => ({ stdout: "", stderr: "rejected: behind", exitCode: 1 });
   await expect(publishWorld(client, { message: "m", keepDraft: true }, failing, () => {})).rejects.toThrow(
     "zm add failed: rejected: behind",
+  );
+  // The engine the context is pinned to here, when the service has forgotten the conversation.
+  const forgotten = (engineSession: string) => ({
+    engineSession,
+    callTool: async () => ok({ pinned: null, sessions: [{ session_id: "s2", world_guid: "w-two" }] }),
+  });
+  expect(await publishWorld(forgotten("s2"), { message: "m", keepDraft: true }, clean, () => {})).toMatchObject({
+    world: "w-two",
+  });
+  await expect(publishWorld(forgotten("gone"), { message: "m", keepDraft: true }, clean, () => {})).rejects.toThrow(
+    "pinned to (gone) runs no more",
   );
   const unpinned = { callTool: async () => ok({ sessions: [] }) };
   await expect(publishWorld(unpinned, { message: "m", keepDraft: true }, clean, () => {})).rejects.toThrow(
@@ -413,10 +425,8 @@ it("gives the world the cover named and the clip, with its poster, before the li
       callTool: async (name: string, args: Record<string, unknown>) => {
         calls.push([name, args]);
         if (name === "set_world_cover") return ok({ ok: true, result: { thumbnail_sha256: "c0ver" } });
-        if (name === "set_world_media")
-          return args.ticket
-            ? ok({ result: { added: { sha256: "c1ip" } } })
-            : ok({ result: { in_flight: true, ticket: "t1" } });
+        if (name === "execute")
+          return ok({ result: { ok: true, tool: "zeromind.setMedia", value: { added: { sha256: "c1ip" } } } });
         return ok({ ok: true });
       },
     };
@@ -426,22 +436,22 @@ it("gives the world the cover named and the clip, with its poster, before the li
       "write_file",
       "set_world_cover",
       "write_file",
-      "set_world_media",
-      "set_world_media",
+      "execute",
     ]);
     expect(calls[0][1]).toEqual({
       path: "/source/tmp/publish/cover.jpg",
       content_b64: Buffer.from("jpeg bytes").toString("base64"),
     });
     expect(calls[1][1]).toEqual({ world_guid: "w1", source: "vfs_path", vfs_path: "/source/tmp/publish/cover.jpg" });
-    expect(calls[3][1]).toEqual({
-      world_guid: "w1",
-      vfs_path: "/source/tmp/publish/clip.mp4",
-      kind: "video",
-      poster_vfs_path: "/source/tmp/publish/cover.jpg",
-      replace: true,
-    });
-    expect(calls[4][1]).toEqual({ ticket: "t1" });
+    const media = [
+      "zeromind",
+      "setMedia",
+      "/source/tmp/publish/clip.mp4",
+      "/source/tmp/publish/cover.jpg",
+      true,
+      "w1",
+    ];
+    expect(calls[3][1].code).toContain(`tools.use, ${media.map(luauValue).join(", ")})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -452,18 +462,19 @@ it("a world with no cover takes the game as the engine shows it; one with a cove
   const client = (thumbnail?: string) => ({
     callTool: async (name: string, args: Record<string, unknown>) => {
       calls.push(`${name} ${JSON.stringify(args)}`);
-      if (name === "read_world_metadata") return ok({ ok: true, result: thumbnail ? { thumbnail_sha256: thumbnail } : {} });
+      if (name === "execute")
+        return ok({ result: { ok: true, tool: "zeromind.worldInfo", value: thumbnail ? { thumbnail_sha256: thumbnail } : {} } });
       return ok({ ok: true, result: { thumbnail_sha256: "v1ew" } });
     },
   });
   expect(await showOnPage(client(), "w1", {})).toEqual({ cover: "v1ew" });
   expect(calls).toEqual([
-    'read_world_metadata {"world_guid":"w1"}',
+    expect.stringMatching(/^execute .*zeromind.*worldInfo.*w1/),
     'set_world_cover {"world_guid":"w1","source":"viewport"}',
   ]);
   calls.length = 0;
   expect(await showOnPage(client("abc"), "w1", {})).toEqual({ cover: "kept" });
-  expect(calls).toEqual(['read_world_metadata {"world_guid":"w1"}']);
+  expect(calls).toHaveLength(1);
   const refused = { callTool: async () => ({ text: "set_world_cover: not a maintainer", isError: true }) };
   expect(await showOnPage(refused, "w1", {})).toEqual({ coverError: "set_world_cover: not a maintainer" });
 });
