@@ -36,6 +36,8 @@ export PATH="$HOME/.local/bin:$PATH"
 zero new "My Game"              # start an engine on a new world
 zero guide readme               # how worlds, scenes and scripts fit together
 zero guide "spawn an entity"    # search the guides; read them before writing code
+zero --search "rolling ball"    # find the engine's tool for a job; zero <toolbox> <tool> --help reads it
+zero scene player spawns        # run one: here, give the scene a player for each person who joins
 zero run game.luau              # run Luau in the engine; prints what it returns, or the error and its line
 zero run 'return 1 + 1'         # run one line
 ```
