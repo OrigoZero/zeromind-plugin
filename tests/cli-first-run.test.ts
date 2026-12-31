@@ -206,6 +206,8 @@ it("reads the guide index, a guide by path, and falls back to a search", async (
 });
 
 const services = (over: Partial<DoctorServices> = {}): DoctorServices => ({
+  cli: { version: "0.9.0", installation: { how: "homebrew", root: "/r" } },
+  newestCli: async () => ({ version: "0.9.0", url: "https://h/zero-cli-0.9.0.tgz", sha256: "0".repeat(64), node: "20" }),
   nodeVersion: "v24.1.0",
   platform: "linux",
   arch: "x64",

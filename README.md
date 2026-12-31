@@ -2,8 +2,15 @@
 
 The `zero` CLI, published under two names from one build: `@origozero/zero` and
 `@origozero/zeromind` (the name installed harness configurations use). Install
-it with `npm install -g @origozero/zero`, or run it with `npx -y @origozero/zero`.
-Always use the scoped name: the unscoped `zero` package on npm is another project.
+the newest release with either line, on Node 20 or newer (Homebrew brings its own):
+
+```sh
+npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
+brew install origozero/tap/zero
+```
+
+The unscoped `zero` package on npm and Homebrew's own `zero` are other projects.
+The npm registry's copy of the scoped names can be behind the release.
 
 The package connects your agent to ZeroMind through its shell or its MCP integration. The `zero` and `zeromind` commands call the hosted server at `https://origozero.ai/mcp`, which authenticates the caller and routes operations to the selected engine. Worlds, branches, files, and shell execution live in that engine, whether it runs in a browser, on this computer, or elsewhere. The package also installs harness configuration and the skills that teach agents to use ZeroMind.
 
@@ -96,7 +103,6 @@ first, and refreshes as new ones land; it runs until stopped, so start it in the
 background. `zero capture --describe` needs an engine whose library has
 `viewport.describe`; `zero engine install` updates an older one.
 
-The GitHub release carries the same build as npm (`npm install -g @origozero/zero`).
 Where the global prefix is not writable, add `--prefix ~/.local` and put
 `~/.local/bin` on `PATH`. Not signed in, `zero new` makes the world in ZeroMind as
 this computer's guest (an identity with no account, kept in `guest.json` beside the
@@ -166,7 +172,7 @@ Three commands and one approval take a machine with Node 20 or newer to a runnin
 engine on a new world in ZeroMind:
 
 ```sh
-npm install -g @origozero/zero
+npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
 zero login                 # approve the code in a browser, once (--no-browser on a remote machine)
 zero new "My Game"         # create the world, install the engine, open it headless
 ```
@@ -193,7 +199,7 @@ agents on one machine a context each with `--context <name>` or `ZERO_CONTEXT`.
 Install the CLI and approve its browser sign-in once:
 
 ```sh
-npm install -g @origozero/zero
+npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
 zero login
 ```
 
@@ -522,6 +528,14 @@ Plain `http://` issuers work end to end: auth is a Bearer header on every reques
 
 ## Updating
 
+- **The CLI** and **the engine** are two products with two version numbers;
+  `zero --version` prints both, each named. `zero upgrade` installs the newest CLI the
+  way this one was installed (under Homebrew it names the line to run:
+  `brew update && brew upgrade origozero/tap/zero`), and `zero update` installs the newest
+  engine. Once a day the CLI asks GitHub, in the background, which release is the newest,
+  and a command after it says so in one line on stderr when this one is older. A computer
+  that is offline hears nothing, `ZERO_NO_UPDATE_CHECK=1` turns it off, and `zero doctor`
+  states both versions whenever it is asked.
 - **The tools** are served from `https://origozero.ai/mcp`. The hosted catalogue updates with ZeroMind; the native engine the CLI manages is brought to the newest release whenever `zero open` launches it, and by `zero engine install`.
 - **The artifacts `zeromind install <harness>` wrote** — instruction blocks, skills, the MCP entry — refresh by re-running the install command.
 - **The Claude Code bundle** (skills + `.mcp.json`) updates through `/plugin`.
@@ -543,7 +557,7 @@ world as a guest and starts an engine on this computer live in it, which `zero r
 `zero guide` and `zero publish` (a play link and a claim link) reach; with ZeroMind out of reach it
 starts the engine offline. With an account, it takes a
 machine from install to a running engine on a new world in three commands
-(`npm install -g @origozero/zero`, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
+(the install line, `zero login`, `zero new`), with `zero run`, `zero capture`, `zero publish`,
 `zero guide` and `zero doctor` after it, a default context, engines in the data
 directory pruned to two versions, and `session.json` changed under the engine's
 lock. It provides agent-owned login, managed native installation and launch (kept
@@ -586,8 +600,7 @@ Nothing generates these files or the bundles under [`dist-publishing/`](dist-pub
 ## Releasing
 
 1. Bump `version` in `package.json` and in every manifest `tests/directory-manifests.test.ts` checks against it, then `npm run build && node tools/render-agent-plugins.mjs` to carry the version into the ChatGPT and Grok Build plugins.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`, then `tools/ci.sh release vX.Y.Z`. It checks the tag in a throwaway container and the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`.
-
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`, then `tools/ci.sh release vX.Y.Z`. It checks the tag in a throwaway container and the tag's GitHub release gets the CLI as `zero-cli-<version>.tgz` and `zero-cli.tgz`, the ChatGPT plugin as `zero-engine-chatgpt-plugin-<version>.zip`, and the Grok Build catalog entry pinned to the tag's commit as `zero-engine-grok-entry.json`. Beside them goes the release's manifest, `dist.json` (the version, the archive's address and SHA-256, the lowest Node major), which is always at `https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/dist.json` for the newest release. It then writes the Homebrew formula from that manifest, checks it with the tap's own `ci.sh` and lands it (`tools/ci.sh tap vX.Y.Z` repeats that part alone), and compares the channels (`tools/ci.sh channels`, which also runs every night).
 3. `NODE_AUTH_TOKEN=<token> tools/ci.sh npm vX.Y.Z` publishes the build as `@origozero/zeromind`, then the same build as `@origozero/zero`, and checks both are on the registry at that version. The token is one that can publish every package of the `@origozero` npm org. The packages carry no provenance: npm signs it only for a build on a hosted CI runner.
 4. `tools/ci.sh matrix` runs the platform matrix against the release the live line now serves.
 

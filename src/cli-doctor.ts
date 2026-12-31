@@ -5,6 +5,15 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { issuer } from "./zeromind-client.js";
 import { request, unreachableReason } from "./network.js";
+import {
+  installation,
+  isNewer,
+  newestRelease,
+  upgradeStep,
+  type CliRelease,
+  type Installation,
+} from "./cli-release.js";
+import { VERSION } from "./package-version.js";
 
 const run = promisify(execFile);
 
@@ -12,6 +21,10 @@ export type Check = { name: string; status: "ok" | "warn" | "fail"; detail: stri
 
 /** The checks' outside world, replaceable in tests. */
 export type DoctorServices = {
+  /** This CLI's version, and how it was installed. */
+  cli: { version: string; installation: Installation };
+  /** The newest CLI release, asked for now. */
+  newestCli: () => Promise<CliRelease>;
   nodeVersion: string;
   platform: NodeJS.Platform;
   arch: string;
@@ -34,6 +47,28 @@ export type DoctorServices = {
 
 const NODE_MINIMUM = 20;
 
+/** The CLI's own version beside the newest release's. An old CLI still works, so it is a warning. */
+async function cliCheck(services: DoctorServices): Promise<Check> {
+  const { version, installation: from } = services.cli;
+  try {
+    const newest = await services.newestCli();
+    return isNewer(newest.version, version)
+      ? {
+          name: "cli",
+          status: "warn",
+          detail: `zero CLI ${version}; the newest is ${newest.version}`,
+          fix: upgradeStep(newest, from),
+        }
+      : { name: "cli", status: "ok", detail: `zero CLI ${version} (newest release ${newest.version})` };
+  } catch (error) {
+    return {
+      name: "cli",
+      status: "ok",
+      detail: `zero CLI ${version}; the newest release could not be read (${(error as Error).message})`,
+    };
+  }
+}
+
 /** Run every check in order; a step that cannot run because an earlier one failed is not reported. */
 export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
   const checks: Check[] = [];
@@ -49,6 +84,7 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
           fix: "Install Node 20 or newer (https://nodejs.org, or your package manager's nodejs 20+).",
         },
   );
+  add(await cliCheck(services));
   const { platformChannel } = await import("./engine-install.js");
   let channel: string | undefined;
   try {
@@ -127,7 +163,7 @@ export async function doctorChecks(services: DoctorServices): Promise<Check[]> {
     });
     return checks;
   }
-  add({ name: "engine", status: "ok", detail: `${installed.version} at ${installed.binary}` });
+  add({ name: "engine", status: "ok", detail: `Zero engine ${installed.version} at ${installed.binary}` });
   const started = await services.help(installed.binary);
   if (!started.ok) {
     const { describeRendererCheckFailure } = await import("./engine-launch.js");
@@ -182,6 +218,8 @@ export async function machineServices(): Promise<DoctorServices> {
   const { readOsRelease } = await import("./runtime-libraries.js");
   const { checkHeadlessRenderer, engineEnvironment } = await import("./engine-launch.js");
   return {
+    cli: { version: VERSION, installation: installation() },
+    newestCli: () => newestRelease(),
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,

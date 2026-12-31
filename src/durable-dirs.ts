@@ -262,6 +262,8 @@ export function useDurableDataRoot(
 }
 
 /** The data root written down before, if any. */
+export const keptDataRoot = (configDir: string): string | undefined => readChoice(configDir);
+
 function readChoice(configDir: string): string | undefined {
   try {
     const root = (JSON.parse(readFileSync(choicePath(configDir), "utf8")) as { root?: unknown })

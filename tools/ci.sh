@@ -12,7 +12,17 @@
 #                                the tools the CLI calls with the list ZeroMind
 #                                serves today
 #   tools/ci.sh release <vX.Y.Z> check the tag, pack the CLI and the agent
-#                                plugins, and attach them to its GitHub release
+#                                plugins, attach them to its GitHub release with
+#                                the manifest that names them (dist.json), move
+#                                the Homebrew tap to it, and compare the channels
+#   tools/ci.sh tap <vX.Y.Z>     move the Homebrew tap to a release: the formula
+#                                written from its dist.json, checked by the tap's
+#                                own ci.sh, and landed (the last part of
+#                                `release`, to run again when it stopped there)
+#   tools/ci.sh channels         compare every install channel with the newest
+#                                release; fails when one lags that a release
+#                                moves (npm waits for its owner's token, #93: its
+#                                lag is stated)
 #   tools/ci.sh npm <vX.Y.Z>     publish the tag to npm under both names, with
 #                                the token in NODE_AUTH_TOKEN
 #   tools/ci.sh matrix [<profile>...]
@@ -21,11 +31,13 @@
 #
 # Each command clones the ref and runs it in a container made for that run: no
 # directory of the machine is mounted into it, it is given no GitHub
-# credential, and it is removed at the end. `release` attaches with this
-# machine's `gh`, outside the container.
+# credential, and it is removed at the end. `release` and `tap` attach, push and
+# merge with this machine's `gh`, outside the container.
 set -euo pipefail
 
 REPO=OrigoZero/zeromind-plugin
+TAP_REPO=OrigoZero/homebrew-tap
+HERE="$(cd "$(dirname "$0")" && pwd)"
 IMAGE="${ZERO_CI_IMAGE:-docker.io/library/node:20-bookworm}"
 ENGINE="${ZERO_CI_ENGINE:-$(command -v podman || command -v docker || true)}"
 
@@ -97,27 +109,69 @@ release() {
     npm pack --ignore-scripts
     cp "origozero-zeromind-$version.tgz" "/work/out/zero-cli-$version.tgz"
     cp "origozero-zeromind-$version.tgz" /work/out/zero-cli.tgz
+    node tools/release.mjs manifest "/work/out/zero-cli-$version.tgz" "$version" "$ADDRESS" > /work/out/dist.json
     # The Zero skill listings: the ChatGPT plugin as the ZIP the portal of
     # OpenAI takes, and the xAI catalog entry pinned to the commit of the tag.
     node tools/render-agent-plugins.mjs --check
     (cd dist-publishing/chatgpt-plugin && zip -r -X "/work/out/zero-engine-chatgpt-plugin-$version.zip" plugin.json skills assets)
     node tools/render-agent-plugins.mjs --grok-entry "$(git rev-parse HEAD)" > /work/out/zero-engine-grok-entry.json' \
-    -e "TAG=$tag"
+    -e "TAG=$tag" -e "ADDRESS=https://github.com/$REPO/releases/download/$tag/zero-cli-$version.tgz"
   "$ENGINE" cp "$box:/work/out" "$work/out" >/dev/null
   cd "$work/out"
   ls -l
+  local assets=("zero-cli-$version.tgz" zero-cli.tgz dist.json \
+    "zero-engine-chatgpt-plugin-$version.zip" zero-engine-grok-entry.json)
   # Only a plain X.Y.Z tag becomes the release releases/latest serves.
   if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then latest=--latest; else latest=--latest=false; fi
   if gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
-    gh release upload "$tag" -R "$REPO" "zero-cli-$version.tgz" zero-cli.tgz \
-      "zero-engine-chatgpt-plugin-$version.zip" zero-engine-grok-entry.json --clobber
+    gh release upload "$tag" -R "$REPO" "${assets[@]}" --clobber
     gh release edit "$tag" -R "$REPO" "$latest"
   else
-    gh release create "$tag" -R "$REPO" "zero-cli-$version.tgz" zero-cli.tgz \
-      "zero-engine-chatgpt-plugin-$version.zip" zero-engine-grok-entry.json "$latest" --verify-tag \
+    gh release create "$tag" -R "$REPO" "${assets[@]}" "$latest" --verify-tag \
       --title "zero CLI $version" \
-      --notes "Install with Node 20 or newer: \`npm install -g https://github.com/$REPO/releases/download/$tag/zero-cli-$version.tgz\` (or the newest release: \`npm install -g https://github.com/$REPO/releases/latest/download/zero-cli.tgz\`)."
+      --notes "Install with Node 20 or newer: \`npm install -g https://github.com/$REPO/releases/download/$tag/zero-cli-$version.tgz\` (or the newest release: \`npm install -g https://github.com/$REPO/releases/latest/download/zero-cli.tgz\`). With Homebrew: \`brew install origozero/tap/zero\`."
   fi
+  [ "$latest" = --latest ] || return 0
+  tap "$tag"
+  channels
+}
+
+# The tap is a repository of its own, whose main is what `brew` reads. The
+# formula goes there on a branch, the tap's own checks install it from that
+# branch, and it is merged when they pass.
+tap() {
+  local tag="${1:-}" version branch
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: $tag is no vX.Y.Z tag" >&2; exit 2; }
+  version="${tag#v}" branch="zero-${tag#v}"
+  curl -fsSL --retry 5 -o "$work/dist.json" "https://github.com/$REPO/releases/download/$tag/dist.json"
+  rm -rf "$work/tap"
+  git clone -q "https://github.com/$TAP_REPO.git" "$work/tap"
+  cd "$work/tap"
+  # An earlier run's branch is taken up where it stopped.
+  if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+    git checkout -q "$branch"
+    git merge -q --no-edit origin/main
+  else
+    git checkout -q -b "$branch"
+  fi
+  node "$HERE/release.mjs" formula "$work/dist.json" Formula/zero.rb
+  git diff --quiet || git commit -qam "zero $version"
+  if git diff --quiet origin/main; then
+    echo "The tap has zero $version."
+    return
+  fi
+  git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin "$branch"
+  env -u ZERO_CI_IMAGE ./ci.sh "$branch"
+  [ -n "$(gh pr list -R "$TAP_REPO" --head "$branch" --state open --json number --jq '.[].number')" ] ||
+    gh pr create -R "$TAP_REPO" --head "$branch" --base main --title "zero $version" \
+      --body "The release $tag of https://github.com/$REPO, written from its \`dist.json\` by \`tools/ci.sh release\`, which ran \`./ci.sh $branch\` before landing it."
+  gh pr merge "$branch" -R "$TAP_REPO" --squash --delete-branch
+}
+
+channels() {
+  rm -rf "$work/channels"
+  git clone -q --depth 1 "https://github.com/$TAP_REPO.git" "$work/channels"
+  node "$HERE/release.mjs" channels "$work/channels/Formula/zero.rb"
 }
 
 # npm signs provenance only for a build on a hosted CI runner, so the packages
@@ -179,6 +233,8 @@ matrix() {
 case "${1:-}" in
   check) shift; check "$@" ;;
   release) shift; release "$@" ;;
+  tap) shift; tap "$@" ;;
+  channels) shift; channels "$@" ;;
   npm) shift; npm_publish "$@" ;;
   matrix) shift; matrix "$@" ;;
   *) usage ;;

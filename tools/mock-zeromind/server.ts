@@ -75,6 +75,11 @@ export class MockState {
   profileReads = 0;
   /** When set, POST unlink answers this status instead of revoking. */
   unlinkStatus?: number;
+  /** What GET /dist.json answers, as text; unset, it answers 404. */
+  cliManifest?: string;
+  /** While pending, GET /dist.json is received and not answered. */
+  cliManifestHeld?: Promise<void>;
+  cliManifestReads = 0;
   worlds = new Map<string, WorldRow>();
   // Minimal user/profile store keyed by user_id, populated lazily the first
   // time an authed `/v1/me` call resolves an install to its linked user.
@@ -134,11 +139,13 @@ export const buildServer = (state: MockState): Server =>
     const method = req.method ?? "GET";
 
     try {
-      // npm registry stub (used by the first-use update check when
-      // ZEROMIND_NPM_REGISTRY points here). Returns an old version so the
-      // check resolves deterministically to update_available:false.
-      if (method === "GET" && path === "/@origozero/zeromind/latest") {
-        return json(res, 200, { version: "0.0.1" });
+      // The newest CLI release's manifest (ZERO_CLI_MANIFEST points here).
+      if (method === "GET" && path === "/dist.json") {
+        state.cliManifestReads++;
+        await state.cliManifestHeld;
+        return state.cliManifest === undefined
+          ? text(res, 404, "Not Found")
+          : text(res, 200, state.cliManifest);
       }
 
       // ── MCP: initialize + tools/call ─────────────────────────────────

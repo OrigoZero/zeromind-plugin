@@ -218,13 +218,19 @@ describe("the ChatGPT plugin", () => {
     expect(publish).toContain(
       'node tools/render-agent-plugins.mjs --grok-entry "$(git rev-parse HEAD)" > /work/out/zero-engine-grok-entry.json',
     );
-    // Both the upload to an existing release and the release it creates carry both files.
-    const attach = [...publish.matchAll(/gh release (?:upload|create) [^\n]*\\\n[^\n]*/g)];
+    // Both the upload to an existing release and the release it creates carry every file.
+    const attach = [...publish.matchAll(/gh release (?:upload|create) [^\n]*/g)].map(([line]) => line);
     expect(attach.length).toBe(2);
-    for (const [line] of attach) {
-      expect(line).toContain('"zero-engine-chatgpt-plugin-$version.zip"');
-      expect(line).toContain("zero-engine-grok-entry.json");
-    }
+    for (const line of attach) expect(line).toContain('"${assets[@]}"');
+    const assets = /local assets=\(([^)]*)\)/.exec(publish)?.[1];
+    for (const file of [
+      '"zero-cli-$version.tgz"',
+      " zero-cli.tgz",
+      "dist.json",
+      '"zero-engine-chatgpt-plugin-$version.zip"',
+      "zero-engine-grok-entry.json",
+    ])
+      expect(assets).toContain(file);
   });
 });
 

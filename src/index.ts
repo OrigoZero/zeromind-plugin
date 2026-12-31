@@ -9,10 +9,13 @@ const run = async (): Promise<void> => {
   const { useEnvironmentNetwork } = await import("./network.js");
   useEnvironmentNetwork();
   if (command === "--version" || command === "-v") {
-    const { VERSION } = await import("./package-version.js");
-    process.stdout.write(VERSION + "\n");
+    const { versionText } = await import("./cli-release.js");
+    process.stdout.write(await versionText());
     return;
   }
+  const { releaseNotice } = await import("./cli-release.js");
+  const notice = releaseNotice(command);
+  if (notice) process.stderr.write(notice + "\n");
   // The skill is text in the package: printing it touches no data folder.
   if (command === "agent") {
     const { runAgentCli } = await import("./agent-skill.js");
@@ -31,6 +34,11 @@ const run = async (): Promise<void> => {
   if (command === "update") {
     const { runUpdateCli } = await import("./engine-install.js");
     await runUpdateCli(argv.slice(1));
+    return;
+  }
+  if (command === "upgrade") {
+    const { runUpgradeCli } = await import("./cli-release.js");
+    await runUpgradeCli(argv.slice(1));
     return;
   }
   if (command === "doctor") {
