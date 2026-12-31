@@ -162,7 +162,11 @@ export async function newWorld(
   conversation: string,
   log: (line: string) => void,
 ): Promise<Record<string, unknown>> {
-  const created = outcomeData(await client.callTool("world.create", { name: options.name })) as {
+  // An agent builds its game from nothing. The world states that itself, so it
+  // starts empty in whichever engine opens it first, a windowed one included.
+  const created = outcomeData(
+    await client.callTool("world.create", { name: options.name, start: "empty" }),
+  ) as {
     guid?: string;
     name?: string;
     url?: string;
