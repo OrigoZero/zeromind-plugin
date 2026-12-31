@@ -118,4 +118,8 @@ async function main([command, ...args]) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main(process.argv.slice(2));
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+  await main(process.argv.slice(2)).catch((error) => {
+    process.stderr.write(`error: ${error.cause?.message ?? error.message}\n`);
+    process.exitCode = 1;
+  });
