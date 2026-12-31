@@ -40,13 +40,15 @@ Several games, several engines (each shell or agent names its own):
 Keeping the engine:
   zero update                           install the newest engine in place of the one installed
   zero engine list                      the installed engine versions, their sizes and what runs from them
+  zero upgrade                          install the newest zero CLI, this command, in place of the one installed
+  zero --version                        the CLI's version and the engine's, which are two numbers
 
 With an account (worlds in ZeroMind, publishing):
   zero login --no-browser               approve this CLI's agent once; a person opens the printed link
   zero new "My Game"                    create a world and open a headless engine on it
   zero publish -m "first version"       commit, push and share it
 
-${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}${MCP_HELP}${AGENT_HELP}zero doctor [--json]                     check Node, the service, the login, the engine, its libraries and the renderer
+${FIRST_RUN_HELP}${SHOW_HELP}${PREVIEW_HELP}${EXPORT_HELP}${MCP_HELP}${AGENT_HELP}zero doctor [--json]                     check the CLI, Node, the service, the login, the engine, its libraries and the renderer
 zero login [--username <agent>] [--no-browser]
                                         approve an agent identity once in your browser
 zero logout                              revoke this CLI agent's authorization
@@ -79,11 +81,13 @@ zero close                               stop the engine that runs on this compu
                                          zero --engine <name> close), and this context's engines in ZeroMind
   --session <id> | --all                 stop the engine on that session, or every engine listed
 zero update                              install the newest engine release in place of the installed one
+zero upgrade                             install the newest zero CLI the way this one was installed
+zero --version                           print the CLI's version and the installed engine's
 zero engine list                         the installed engine versions, their sizes, and the engines running from each
 zero engine prune                        remove every engine version no engine runs from, except the current one
 zero engine install [--version <version>] install a verified native release
   --software-rendering                   verify CPU rendering; provision Debian/Ubuntu drivers if needed
-zero engine status                       show the CLI-managed native installation
+zero engine status                       show the CLI-managed native installation and the engine's version
 zero engine doctor [--software-rendering] test the installed offscreen renderer without login
 zero --context <agent> tools              list hosted operations and schemas
 zero --context <agent> call <tool> --input '<json>'

@@ -28,6 +28,7 @@ import { runningEngines } from "./engine-registry.js";
 import { issuer } from "./zeromind-client.js";
 import { checkedEndpoint } from "./endpoint.js";
 import { assertEngineRunsHere } from "./c-library.js";
+import { VERSION } from "./package-version.js";
 
 type Asset = {
   PackageId: string;
@@ -479,7 +480,7 @@ export async function installEngine(
     const space = await statfs(root);
     if (space.bavail * space.bsize < asset.Size * 5)
       throw new Error(`Engine installation needs at least ${asset.Size * 5} free bytes at ${root}`);
-    log(`Installing Zero ${asset.Version}: ${Math.ceil(asset.Size / 1048576)} MiB download.`);
+    log(`Installing Zero engine ${asset.Version}: ${Math.ceil(asset.Size / 1048576)} MiB download.`);
     await mkdir(stage);
     const archive = join(stage, "package.nupkg"),
       payload = join(stage, "payload");
@@ -586,6 +587,7 @@ export async function updateEngine(log: (line: string) => void): Promise<Record<
       .map((e) => ({ engine: e.sessionId ?? `process ${e.pid}`, world: e.world, move: `zero close --session ${e.sessionId ?? "<id>"} && zero open ${e.world} --headless` })),
   ];
   return {
+    product: "Zero engine",
     version: installed.version,
     ...(before && before.version !== installed.version ? { previous: before.version } : {}),
     updated: !before || before.version !== installed.version || before.sha256 !== installed.sha256,
@@ -603,7 +605,7 @@ export async function updateEngine(log: (line: string) => void): Promise<Record<
 /** `zero update`: the newest engine in place of the installed one. */
 export async function runUpdateCli(args: string[]): Promise<void> {
   if (args.includes("--help") || args.includes("-h")) {
-    process.stdout.write("Usage: zero update   install the newest engine release in place of the installed one\n");
+    process.stdout.write("Usage: zero update   install the newest engine release in place of the installed one (zero upgrade installs the newest zero CLI)\n");
     return;
   }
   if (args.length) throw new Error(`Unexpected argument: ${args[0]}\nUsage: zero update`);
@@ -689,7 +691,15 @@ export async function runEngineCli(args: string[]): Promise<void> {
   }
   if (command === "status" && rest.length === 0) {
     process.stdout.write(
-      JSON.stringify((await installedEngine()) ?? { installed: false }, null, 2) + "\n",
+      JSON.stringify(
+        {
+          product: "Zero engine",
+          ...((await installedEngine()) ?? { installed: false }),
+          cli: VERSION,
+        },
+        null,
+        2,
+      ) + "\n",
     );
     return;
   }
@@ -707,6 +717,6 @@ export async function runEngineCli(args: string[]): Promise<void> {
     ? await (await import("./software-rendering.js")).setupSoftwareRendering(result.binary)
     : undefined;
   process.stdout.write(
-    JSON.stringify({ ...result, ...(renderer ? { renderer } : {}) }, null, 2) + "\n",
+    JSON.stringify({ product: "Zero engine", ...result, ...(renderer ? { renderer } : {}) }, null, 2) + "\n",
   );
 }

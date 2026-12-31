@@ -11,7 +11,7 @@ Run every command in your computer's terminal. If your computer is still startin
 
 ## Install once
 
-You need Node.js 20 or newer. Skip this when `zero --version` already answers.
+You need Node.js 20 or newer. When `zero --version` already answers, run `zero upgrade` instead: it brings the CLI to its newest release. A `zero` that does not know `upgrade` is an old one, which the line below replaces.
 
 ```sh
 npm install -g https://github.com/OrigoZero/zeromind-plugin/releases/latest/download/zero-cli.tgz
