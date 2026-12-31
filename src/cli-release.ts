@@ -187,7 +187,7 @@ export function releaseNotice(
   } catch {
     return undefined;
   }
-  return newer && `zero CLI ${newer.version} is out, this is ${VERSION}: ${upgradeStep(newer)}`;
+  return newer && `zero CLI ${newer.version} is out, this is ${VERSION}. To get it: ${upgradeStep(newer)}`;
 }
 
 /** `zero --version`: the CLI's number and the engine's, each named. */

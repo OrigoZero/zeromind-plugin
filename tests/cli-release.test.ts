@@ -67,7 +67,7 @@ describe("the daily look for a newer CLI", () => {
     expect(first).toMatchObject({ code: 0, stderr: "" });
     await until(() => seen().newest !== undefined);
     const second = await zero(env, "engine", "status");
-    expect(second.stderr).toMatch(/^zero CLI 999\.0\.0 is out, this is [\d.]+: .+\n$/);
+    expect(second.stderr).toMatch(/^zero CLI 999\.0\.0 is out, this is [\d.]+\. To get it: .+\n$/);
     expect(JSON.parse(second.stdout).cli).toBe(VERSION);
     expect((await zero(env, "engine", "status")).stderr).toBe("");
     expect(server.state.cliManifestReads).toBe(1);
