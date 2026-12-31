@@ -52,11 +52,10 @@ export async function newestRelease(timeoutMs = 10_000): Promise<CliRelease> {
 
 /** Whether release `candidate` (X.Y.Z) comes after `current`, which may be a pre-release of X.Y.Z. */
 export function isNewer(candidate: string, current: string): boolean {
-  const [core, suffix] = current.split(/[-+]/, 2);
   const a = candidate.split(".").map(Number),
-    b = core.split(".").map(Number);
+    b = current.split(/[-+]/)[0].split(".").map(Number);
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return suffix !== undefined && current.includes("-");
+  return /^[\d.]+-/.test(current);
 }
 
 /** How this CLI came to this computer, read from where its package is. */

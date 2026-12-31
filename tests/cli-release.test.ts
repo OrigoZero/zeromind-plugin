@@ -149,7 +149,7 @@ it("orders releases, a pre-release before its release", () => {
   expect(isNewer("0.9.18", "0.9.19")).toBe(false);
   expect(isNewer("0.9.19", "0.9.19-rc.1")).toBe(true);
   expect(isNewer("0.9.19", "0.9.20-rc.1")).toBe(false);
-  expect(isNewer("0.9.19", "0.9.19+local")).toBe(false);
+  expect(isNewer("0.9.19", "0.9.19+local-1")).toBe(false);
   expect(parseRelease(NEWER)).toEqual(NEWER);
 });
 
