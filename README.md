@@ -186,6 +186,8 @@ in a headless engine that later commands reach without naming it. Then:
 zero run 'return 1 + 1'               # run Luau in the engine; a .luau file or - (stdin) also works
 zero capture -o shot.png              # save what the engine renders
 zero guide                            # the engine's guides; zero guide <path> or zero guide "<words>"
+zero --search 'a player that rolls'   # the engine's tools and everything published, by what you need
+zero scene player spawns              # zero <toolbox> <tool> [args] runs one of the engine's tools; --help reads it
 zero publish -m "first version"       # commit, push, take the world out of draft, print its address
 zero doctor                           # check every step, with the fix for each one that fails
 ```
