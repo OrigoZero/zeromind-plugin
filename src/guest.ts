@@ -199,7 +199,7 @@ async function refusal(response: Response, what: string): Promise<GuestRefused> 
   );
 }
 
-/** Make a world the guest owns, in ZeroMind. */
+/** Make a world the guest owns, in ZeroMind, that starts empty in whichever engine opens it first. */
 export async function createGuestWorld(
   guest: Guest,
   name: string,
@@ -207,7 +207,7 @@ export async function createGuestWorld(
   const response = await call("/v1/worlds", {
     method: "POST",
     headers: headers(guest.session_token),
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, start: "empty" }),
   });
   if (!response.ok) throw await refusal(response, "Making the world");
   const body = (await response.json()) as { world?: { guid?: string; name?: string } };

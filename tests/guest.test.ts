@@ -145,7 +145,7 @@ describe("guest", () => {
         return json(res, 200, { user_id: "g", session_token: "ses_g", expires_at: future() });
       expect(req.headers.authorization).toBe("Bearer ses_g");
       if (req.url === "/v1/worlds") {
-        expect(JSON.parse(body)).toEqual({ name: "Dot Game" });
+        expect(JSON.parse(body)).toEqual({ name: "Dot Game", start: "empty" });
         return json(res, 201, { world: { guid: "w-1", name: "Dot Game" } });
       }
       if (req.url === "/v1/worlds/w-1/share")
