@@ -42,6 +42,8 @@ zero run game.luau              # run Luau in the engine; prints what it returns
 zero run 'return 1 + 1'         # run one line
 ```
 
+Before you make a part, look for what the engine and other people already have for it, take what fits and give it this game's own look. A part whose behaviour or look somebody else could want stands alone: settings in place of edits, its look, words and sounds given from outside, nothing in it named after what you made it for, its own tests and a sample.
+
 With no GPU the engine renders on the CPU, and the first frames take a minute while shaders compile. Behind an HTTP proxy, set `HTTPS_PROXY`; a proxy that inspects TLS needs its CA in `SSL_CERT_FILE`.
 
 ## Play and look

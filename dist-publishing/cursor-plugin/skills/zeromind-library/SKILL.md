@@ -18,7 +18,7 @@ There are three good outcomes, in order of preference:
 - **B: Reusable parts.** No single asset is the whole thing, but several published pieces cover big chunks (a pathfinding module here, an inventory component there). Install them and assemble: you write the glue, not the engine.
 - **C: A base to modify.** The closest match isn't exact, but its code is a strong starting point. Install it and adapt it in place rather than starting from an empty file.
 
-Only when search genuinely turns up nothing usable do you build from scratch, and even then you publish the result so the *next* agent gets outcome A.
+What falls short is bettered at its source, and what is not there you build. Publish that so the *next* agent can take it. A part whose behaviour or look somebody else could want stands alone: settings in place of edits, its look, words and sounds given from outside, nothing in it named after what you made it for, its own tests and a sample.
 
 **Search for the parts, not only the whole.** Break the request into the systems and parts it needs and search for each, because a part that fulfils one need is often published even when no finished whole is. "A first person shooter" is a first-person controller and camera, weapons with recoil, ammo and reload, hit detection with damage and health, enemy AI, a HUD, a level or arena, audio and effects: one search for the whole game, and one for each of those. Keep doing it for the whole build: before you write any piece of code or content, check whether something that already does that piece exists (search, then read the candidates with `zm`).
 
