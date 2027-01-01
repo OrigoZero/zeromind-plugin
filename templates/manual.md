@@ -12,7 +12,7 @@ Before writing a single line for any "make me a X" / "add a Y" request, run `zer
 - **B: Reusable parts**: install a few assets and write only the glue.
 - **C: A base to modify**: install the closest match and adapt instead of starting empty.
 
-What falls short is bettered at its source, and what is not there you build. Leave that so the next agent can take it. A part whose behaviour or look somebody else could want stands alone: settings in place of edits, its look, words and sounds given from outside, nothing in it named after what you made it for, its own tests and a sample.
+What falls short is bettered at its source, and what is not there you build. Publish that so the next agent can take it. A part whose behaviour or look somebody else could want stands alone: settings in place of edits, its look, words and sounds given from outside, nothing in it named after what you made it for, its own tests and a sample.
 
 **Search for the parts, not only the whole.** Break the request into the systems and parts it needs and search for each: "a first person shooter" is a first-person controller and camera, weapons (recoil, ammo, reload), hit detection with damage and health, enemy AI, a HUD, a level, audio and effects, and a part is often published when no finished whole is. Keep doing it for the whole build: before you write any piece of code or content, check whether something that already does that piece exists.
 
